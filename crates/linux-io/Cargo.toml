@@ -1,0 +1,14 @@
+[package]
+name = "perekat-linux-io"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+libc = "0.2"
+chacha20 = { version = "0.9.1", default-features = false }
+ring = "0.17"
+zeroize = "1"
+
+[dev-dependencies]
+chacha20poly1305 = { version = "0.10.1", default-features = false }

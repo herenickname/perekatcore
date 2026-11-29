@@ -1,0 +1,35 @@
+[workspace]
+members = [".", "crates/secure-link", "crates/linux-io", "crates/path-policy", "crates/gateway", "crates/dns", "crates/tls-carrier"]
+resolver = "2"
+
+[package]
+name = "perekatd"
+default-run = "perekatd"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+
+[dependencies]
+perekat-secure-link = { path = "crates/secure-link" }
+perekat-linux-io = { path = "crates/linux-io" }
+perekat-path-policy = { path = "crates/path-policy" }
+perekat-gateway = { path = "crates/gateway" }
+perekat-dns = { path = "crates/dns" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+getrandom = "0.2"
+libc = "0.2"
+zeroize = "1"
+signal-hook = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+perekat-tls-carrier = { path = "crates/tls-carrier" }
+perekat-peer-quic = { path = "crates/peer-quic" }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
+bytes = "1"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "symbols"

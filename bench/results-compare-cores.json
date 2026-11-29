@@ -1,0 +1,2488 @@
+{
+  "mihomo_binary": "artifacts/linux-arm64/mihomo/mihomo",
+  "mihomo_version": "Mihomo Meta v1.19.33 linux arm64 with go1.26.10 Wed Oct 21 16:39:59 UTC 2026",
+  "mihomo_sha256": "8c73570d9a5f388bc2f58eee0b347ccfab84fb3cf1a0f8f2cf5eac7005fbcdc0",
+  "xray_binary": "artifacts/linux-arm64/xray/xray",
+  "xray_version": "Xray 26.10.21 (Xray, Penetrates Everything.) 1b1647c (go1.27.3 linux/arm64)",
+  "xray_sha256": "dc3324f437132d70d29ddadea19b202949c2d1230b5d90dac469b03f68829c8b",
+  "gso_disabled_env": "QUIC_GO_DISABLE_GSO=true",
+  "gomaxprocs": "default",
+  "rate_mbps": 900,
+  "rtt_ms": 40.0,
+  "wan_mtu": 1500,
+  "seconds": 8,
+  "conditions": {
+    "0%": {
+      "mihomo-hy2": [
+        {
+          "streams": 1,
+          "direction": "down",
+          "mbps": 678.82,
+          "early_mbps": 596.62,
+          "late_mbps": 687.05,
+          "bytes": 678821888,
+          "retransmits": 68,
+          "cpu_pct_client_server": [
+            42.97,
+            32.6
+          ],
+          "cpu_ms_per_mib_client_server": [
+            6.66,
+            5.05
+          ],
+          "peak_rss_mib_client_server": [
+            74.4,
+            66.91
+          ],
+          "outer_wire_bytes": 792606113,
+          "wire_ratio": 1.168,
+          "udp": {
+            "sent": 160,
+            "received": 156,
+            "loss_pct": 2.5,
+            "p50_ms": 46.65,
+            "p99_ms": 58.24,
+            "max_ms": 59.37,
+            "missed_40ms": 160,
+            "missed_80ms": 4,
+            "missed_100ms": 4
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 56743,
+              "bytes": 3591193
+            },
+            "quic-down": {
+              "packets": 556919,
+              "bytes": 789014920
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 1,
+          "direction": "up",
+          "mbps": 414.3,
+          "early_mbps": 382.45,
+          "late_mbps": 422.12,
+          "bytes": 416284672,
+          "retransmits": 12,
+          "cpu_pct_client_server": [
+            33.26,
+            21.34
+          ],
+          "cpu_ms_per_mib_client_server": [
+            7.73,
+            4.96
+          ],
+          "peak_rss_mib_client_server": [
+            74.54,
+            68.54
+          ],
+          "outer_wire_bytes": 483922766,
+          "wire_ratio": 1.162,
+          "udp": {
+            "sent": 160,
+            "received": 160,
+            "loss_pct": 0.0,
+            "p50_ms": 43.73,
+            "p99_ms": 88.84,
+            "max_ms": 91.0,
+            "missed_40ms": 160,
+            "missed_80ms": 4,
+            "missed_100ms": 0
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 339760,
+              "bytes": 481869038
+            },
+            "quic-down": {
+              "packets": 35644,
+              "bytes": 2053728
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "down",
+          "mbps": 810.93,
+          "early_mbps": 771.35,
+          "late_mbps": 832.45,
+          "bytes": 810549248,
+          "retransmits": 88,
+          "cpu_pct_client_server": [
+            66.33,
+            42.64
+          ],
+          "cpu_ms_per_mib_client_server": [
+            7.97,
+            5.12
+          ],
+          "peak_rss_mib_client_server": [
+            95.61,
+            76.28
+          ],
+          "outer_wire_bytes": 990786347,
+          "wire_ratio": 1.222,
+          "udp": {
+            "sent": 160,
+            "received": 160,
+            "loss_pct": 0.0,
+            "p50_ms": 62.44,
+            "p99_ms": 89.09,
+            "max_ms": 90.49,
+            "missed_40ms": 160,
+            "missed_80ms": 17,
+            "missed_100ms": 0
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 69860,
+              "bytes": 4647742
+            },
+            "quic-down": {
+              "packets": 671817,
+              "bytes": 986138605
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "up",
+          "mbps": 842.37,
+          "early_mbps": 859.07,
+          "late_mbps": 845.96,
+          "bytes": 850264064,
+          "retransmits": 1450,
+          "cpu_pct_client_server": [
+            58.96,
+            38.81
+          ],
+          "cpu_ms_per_mib_client_server": [
+            7.29,
+            4.8
+          ],
+          "peak_rss_mib_client_server": [
+            95.61,
+            92.18
+          ],
+          "outer_wire_bytes": 1007939355,
+          "wire_ratio": 1.185,
+          "udp": {
+            "sent": 160,
+            "received": 159,
+            "loss_pct": 0.62,
+            "p50_ms": 59.65,
+            "p99_ms": 89.65,
+            "max_ms": 90.19,
+            "missed_40ms": 160,
+            "missed_80ms": 33,
+            "missed_100ms": 1
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 683442,
+              "bytes": 1003422662
+            },
+            "quic-down": {
+              "packets": 76193,
+              "bytes": 4516693
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        }
+      ],
+      "xray-hy2": [
+        {
+          "streams": 1,
+          "direction": "down",
+          "mbps": 696.17,
+          "early_mbps": 602.3,
+          "late_mbps": 699.17,
+          "bytes": 696123392,
+          "retransmits": 65,
+          "cpu_pct_client_server": [
+            35.09,
+            36.19
+          ],
+          "cpu_ms_per_mib_client_server": [
+            5.3,
+            5.47
+          ],
+          "peak_rss_mib_client_server": [
+            58.57,
+            57.69
+          ],
+          "outer_wire_bytes": 810422865,
+          "wire_ratio": 1.164,
+          "udp": {
+            "sent": 160,
+            "received": 157,
+            "loss_pct": 1.88,
+            "p50_ms": 45.7,
+            "p99_ms": 69.03,
+            "max_ms": 71.51,
+            "missed_40ms": 160,
+            "missed_80ms": 3,
+            "missed_100ms": 3
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 68231,
+              "bytes": 4766828
+            },
+            "quic-down": {
+              "packets": 568896,
+              "bytes": 805656037
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 1,
+          "direction": "up",
+          "mbps": 652.06,
+          "early_mbps": 643.95,
+          "late_mbps": 639.3,
+          "bytes": 655622144,
+          "retransmits": 31,
+          "cpu_pct_client_server": [
+            35.98,
+            27.91
+          ],
+          "cpu_ms_per_mib_client_server": [
+            5.77,
+            4.48
+          ],
+          "peak_rss_mib_client_server": [
+            62.0,
+            61.71
+          ],
+          "outer_wire_bytes": 766477101,
+          "wire_ratio": 1.169,
+          "udp": {
+            "sent": 160,
+            "received": 158,
+            "loss_pct": 1.25,
+            "p50_ms": 45.49,
+            "p99_ms": 83.13,
+            "max_ms": 85.26,
+            "missed_40ms": 160,
+            "missed_80ms": 4,
+            "missed_100ms": 2
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 537510,
+              "bytes": 762358997
+            },
+            "quic-down": {
+              "packets": 63435,
+              "bytes": 4118104
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "down",
+          "mbps": 813.24,
+          "early_mbps": 808.41,
+          "late_mbps": 809.44,
+          "bytes": 813432832,
+          "retransmits": 56,
+          "cpu_pct_client_server": [
+            43.77,
+            41.48
+          ],
+          "cpu_ms_per_mib_client_server": [
+            5.66,
+            5.36
+          ],
+          "peak_rss_mib_client_server": [
+            75.73,
+            67.16
+          ],
+          "outer_wire_bytes": 987977466,
+          "wire_ratio": 1.215,
+          "udp": {
+            "sent": 160,
+            "received": 159,
+            "loss_pct": 0.62,
+            "p50_ms": 63.86,
+            "p99_ms": 90.12,
+            "max_ms": 94.16,
+            "missed_40ms": 160,
+            "missed_80ms": 29,
+            "missed_100ms": 1
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 74821,
+              "bytes": 5274878
+            },
+            "quic-down": {
+              "packets": 674570,
+              "bytes": 982702588
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "up",
+          "mbps": 838.13,
+          "early_mbps": 896.65,
+          "late_mbps": 841.87,
+          "bytes": 847380480,
+          "retransmits": 35,
+          "cpu_pct_client_server": [
+            42.09,
+            35.41
+          ],
+          "cpu_ms_per_mib_client_server": [
+            5.22,
+            4.39
+          ],
+          "peak_rss_mib_client_server": [
+            77.86,
+            72.11
+          ],
+          "outer_wire_bytes": 1021989924,
+          "wire_ratio": 1.206,
+          "udp": {
+            "sent": 160,
+            "received": 158,
+            "loss_pct": 1.25,
+            "p50_ms": 62.5,
+            "p99_ms": 90.09,
+            "max_ms": 91.26,
+            "missed_40ms": 160,
+            "missed_80ms": 17,
+            "missed_100ms": 2
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 698841,
+              "bytes": 1016961231
+            },
+            "quic-down": {
+              "packets": 75176,
+              "bytes": 5028693
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        }
+      ],
+      "xray-vless": [
+        {
+          "streams": 1,
+          "direction": "down",
+          "mbps": 541.58,
+          "early_mbps": 468.56,
+          "late_mbps": 541.91,
+          "bytes": 541589504,
+          "retransmits": 116,
+          "cpu_pct_client_server": [
+            23.68,
+            20.5
+          ],
+          "cpu_ms_per_mib_client_server": [
+            4.32,
+            3.74
+          ],
+          "peak_rss_mib_client_server": [
+            37.57,
+            35.17
+          ],
+          "outer_wire_bytes": 614616225,
+          "wire_ratio": 1.135,
+          "udp": {
+            "sent": 160,
+            "received": 160,
+            "loss_pct": 0.0,
+            "p50_ms": 46.04,
+            "p99_ms": 99.43,
+            "max_ms": 150.05,
+            "missed_40ms": 160,
+            "missed_80ms": 2,
+            "missed_100ms": 1
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 57821,
+              "bytes": 3050619
+            },
+            "tls-down": {
+              "packets": 430294,
+              "bytes": 611565606
+            },
+            "quic-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 1,
+          "direction": "up",
+          "mbps": 457.74,
+          "early_mbps": 169.56,
+          "late_mbps": 539.07,
+          "bytes": 460193792,
+          "retransmits": 20,
+          "cpu_pct_client_server": [
+            15.72,
+            14.23
+          ],
+          "cpu_ms_per_mib_client_server": [
+            3.37,
+            3.05
+          ],
+          "peak_rss_mib_client_server": [
+            40.44,
+            35.53
+          ],
+          "outer_wire_bytes": 488562736,
+          "wire_ratio": 1.062,
+          "udp": {
+            "sent": 160,
+            "received": 160,
+            "loss_pct": 0.0,
+            "p50_ms": 43.5,
+            "p99_ms": 73.24,
+            "max_ms": 128.34,
+            "missed_40ms": 159,
+            "missed_80ms": 1,
+            "missed_100ms": 1
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 340178,
+              "bytes": 486093656
+            },
+            "tls-down": {
+              "packets": 47205,
+              "bytes": 2469080
+            },
+            "quic-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "down",
+          "mbps": 856.61,
+          "early_mbps": 735.95,
+          "late_mbps": 856.78,
+          "bytes": 856686592,
+          "retransmits": 333,
+          "cpu_pct_client_server": [
+            28.82,
+            20.61
+          ],
+          "cpu_ms_per_mib_client_server": [
+            3.35,
+            2.4
+          ],
+          "peak_rss_mib_client_server": [
+            40.05,
+            36.4
+          ],
+          "outer_wire_bytes": 983181633,
+          "wire_ratio": 1.148,
+          "udp": {
+            "sent": 160,
+            "received": 160,
+            "loss_pct": 0.0,
+            "p50_ms": 94.13,
+            "p99_ms": 186.58,
+            "max_ms": 237.05,
+            "missed_40ms": 160,
+            "missed_80ms": 158,
+            "missed_100ms": 33
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 90219,
+              "bytes": 4862389
+            },
+            "tls-down": {
+              "packets": 676497,
+              "bytes": 978319244
+            },
+            "quic-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "up",
+          "mbps": 863.97,
+          "early_mbps": 846.98,
+          "late_mbps": 855.74,
+          "bytes": 875823104,
+          "retransmits": 42,
+          "cpu_pct_client_server": [
+            16.03,
+            13.31
+          ],
+          "cpu_ms_per_mib_client_server": [
+            1.83,
+            1.52
+          ],
+          "peak_rss_mib_client_server": [
+            51.35,
+            36.74
+          ],
+          "outer_wire_bytes": 1000026779,
+          "wire_ratio": 1.142,
+          "udp": {
+            "sent": 160,
+            "received": 160,
+            "loss_pct": 0.0,
+            "p50_ms": 112.91,
+            "p99_ms": 268.85,
+            "max_ms": 320.26,
+            "missed_40ms": 160,
+            "missed_80ms": 159,
+            "missed_100ms": 156
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 687604,
+              "bytes": 995657051
+            },
+            "tls-down": {
+              "packets": 81519,
+              "bytes": 4369728
+            },
+            "quic-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        }
+      ]
+    },
+    "0.5%": {
+      "mihomo-hy2": [
+        {
+          "streams": 1,
+          "direction": "down",
+          "mbps": 519.47,
+          "early_mbps": 467.42,
+          "late_mbps": 522.8,
+          "bytes": 519569408,
+          "retransmits": 47,
+          "cpu_pct_client_server": [
+            33.12,
+            22.85
+          ],
+          "cpu_ms_per_mib_client_server": [
+            6.7,
+            4.62
+          ],
+          "peak_rss_mib_client_server": [
+            76.71,
+            71.02
+          ],
+          "outer_wire_bytes": 610125256,
+          "wire_ratio": 1.174,
+          "udp": {
+            "sent": 160,
+            "received": 158,
+            "loss_pct": 1.25,
+            "p50_ms": 50.91,
+            "p99_ms": 78.81,
+            "max_ms": 78.98,
+            "missed_40ms": 160,
+            "missed_80ms": 2,
+            "missed_100ms": 2
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 27386,
+              "bytes": 2555506
+            },
+            "quic-down": {
+              "packets": 429775,
+              "bytes": 607569750
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 1,
+          "direction": "up",
+          "mbps": 456.04,
+          "early_mbps": 449.8,
+          "late_mbps": 448.35,
+          "bytes": 458489856,
+          "retransmits": 8,
+          "cpu_pct_client_server": [
+            30.23,
+            18.96
+          ],
+          "cpu_ms_per_mib_client_server": [
+            6.93,
+            4.35
+          ],
+          "peak_rss_mib_client_server": [
+            76.71,
+            72.87
+          ],
+          "outer_wire_bytes": 536361832,
+          "wire_ratio": 1.17,
+          "udp": {
+            "sent": 160,
+            "received": 159,
+            "loss_pct": 0.62,
+            "p50_ms": 44.56,
+            "p99_ms": 81.31,
+            "max_ms": 84.24,
+            "missed_40ms": 160,
+            "missed_80ms": 3,
+            "missed_100ms": 1
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 376590,
+              "bytes": 533917840
+            },
+            "quic-down": {
+              "packets": 27578,
+              "bytes": 2443992
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "down",
+          "mbps": 810.24,
+          "early_mbps": 744.61,
+          "late_mbps": 840.12,
+          "bytes": 810156032,
+          "retransmits": 94,
+          "cpu_pct_client_server": [
+            53.66,
+            40.0
+          ],
+          "cpu_ms_per_mib_client_server": [
+            6.96,
+            5.19
+          ],
+          "peak_rss_mib_client_server": [
+            90.52,
+            76.11
+          ],
+          "outer_wire_bytes": 1000509311,
+          "wire_ratio": 1.235,
+          "udp": {
+            "sent": 160,
+            "received": 159,
+            "loss_pct": 0.62,
+            "p50_ms": 63.66,
+            "p99_ms": 86.03,
+            "max_ms": 90.39,
+            "missed_40ms": 160,
+            "missed_80ms": 12,
+            "missed_100ms": 1
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 57271,
+              "bytes": 7284657
+            },
+            "quic-down": {
+              "packets": 676603,
+              "bytes": 993224654
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "up",
+          "mbps": 836.61,
+          "early_mbps": 871.04,
+          "late_mbps": 838.46,
+          "bytes": 843317248,
+          "retransmits": 1508,
+          "cpu_pct_client_server": [
+            63.57,
+            37.77
+          ],
+          "cpu_ms_per_mib_client_server": [
+            7.32,
+            4.35
+          ],
+          "peak_rss_mib_client_server": [
+            90.52,
+            89.77
+          ],
+          "outer_wire_bytes": 1016641921,
+          "wire_ratio": 1.206,
+          "udp": {
+            "sent": 160,
+            "received": 160,
+            "loss_pct": 0.0,
+            "p50_ms": 62.88,
+            "p99_ms": 85.2,
+            "max_ms": 86.53,
+            "missed_40ms": 160,
+            "missed_80ms": 8,
+            "missed_100ms": 0
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 687444,
+              "bytes": 1009073198
+            },
+            "quic-down": {
+              "packets": 62158,
+              "bytes": 7568723
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        }
+      ],
+      "xray-hy2": [
+        {
+          "streams": 1,
+          "direction": "down",
+          "mbps": 526.97,
+          "early_mbps": 465.97,
+          "late_mbps": 529.17,
+          "bytes": 527040512,
+          "retransmits": 82,
+          "cpu_pct_client_server": [
+            26.21,
+            27.01
+          ],
+          "cpu_ms_per_mib_client_server": [
+            5.23,
+            5.39
+          ],
+          "peak_rss_mib_client_server": [
+            60.38,
+            57.94
+          ],
+          "outer_wire_bytes": 617855725,
+          "wire_ratio": 1.172,
+          "udp": {
+            "sent": 160,
+            "received": 157,
+            "loss_pct": 1.88,
+            "p50_ms": 44.34,
+            "p99_ms": 76.86,
+            "max_ms": 77.04,
+            "missed_40ms": 160,
+            "missed_80ms": 3,
+            "missed_100ms": 3
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 38712,
+              "bytes": 3814878
+            },
+            "quic-down": {
+              "packets": 434392,
+              "bytes": 614040847
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 1,
+          "direction": "up",
+          "mbps": 534.5,
+          "early_mbps": 493.61,
+          "late_mbps": 529.13,
+          "bytes": 537788416,
+          "retransmits": 25,
+          "cpu_pct_client_server": [
+            29.61,
+            25.22
+          ],
+          "cpu_ms_per_mib_client_server": [
+            5.79,
+            4.93
+          ],
+          "peak_rss_mib_client_server": [
+            61.98,
+            59.76
+          ],
+          "outer_wire_bytes": 623055073,
+          "wire_ratio": 1.159,
+          "udp": {
+            "sent": 160,
+            "received": 159,
+            "loss_pct": 0.62,
+            "p50_ms": 44.35,
+            "p99_ms": 74.48,
+            "max_ms": 76.77,
+            "missed_40ms": 160,
+            "missed_80ms": 1,
+            "missed_100ms": 1
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 437229,
+              "bytes": 619197508
+            },
+            "quic-down": {
+              "packets": 39874,
+              "bytes": 3857565
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "down",
+          "mbps": 812.78,
+          "early_mbps": 758.7,
+          "late_mbps": 834.69,
+          "bytes": 812515328,
+          "retransmits": 46,
+          "cpu_pct_client_server": [
+            43.55,
+            45.54
+          ],
+          "cpu_ms_per_mib_client_server": [
+            5.64,
+            5.9
+          ],
+          "peak_rss_mib_client_server": [
+            83.76,
+            66.63
+          ],
+          "outer_wire_bytes": 999319623,
+          "wire_ratio": 1.23,
+          "udp": {
+            "sent": 160,
+            "received": 158,
+            "loss_pct": 1.25,
+            "p50_ms": 63.61,
+            "p99_ms": 112.71,
+            "max_ms": 163.59,
+            "missed_40ms": 160,
+            "missed_80ms": 12,
+            "missed_100ms": 5
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 65358,
+              "bytes": 8776298
+            },
+            "quic-down": {
+              "packets": 679654,
+              "bytes": 990543325
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "up",
+          "mbps": 836.98,
+          "early_mbps": 893.34,
+          "late_mbps": 829.96,
+          "bytes": 842792960,
+          "retransmits": 36,
+          "cpu_pct_client_server": [
+            44.76,
+            36.39
+          ],
+          "cpu_ms_per_mib_client_server": [
+            5.59,
+            4.54
+          ],
+          "peak_rss_mib_client_server": [
+            83.0,
+            90.62
+          ],
+          "outer_wire_bytes": 1017346088,
+          "wire_ratio": 1.207,
+          "udp": {
+            "sent": 160,
+            "received": 156,
+            "loss_pct": 2.5,
+            "p50_ms": 64.41,
+            "p99_ms": 81.71,
+            "max_ms": 87.46,
+            "missed_40ms": 160,
+            "missed_80ms": 7,
+            "missed_100ms": 4
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 692837,
+              "bytes": 1008623379
+            },
+            "quic-down": {
+              "packets": 67932,
+              "bytes": 8722709
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        }
+      ],
+      "xray-vless": [
+        {
+          "streams": 1,
+          "direction": "down",
+          "mbps": 5.51,
+          "early_mbps": 8.35,
+          "late_mbps": 5.6,
+          "bytes": 5505024,
+          "retransmits": 13,
+          "cpu_pct_client_server": [
+            1.38,
+            0.64
+          ],
+          "cpu_ms_per_mib_client_server": [
+            24.76,
+            11.43
+          ],
+          "peak_rss_mib_client_server": [
+            33.65,
+            32.24
+          ],
+          "outer_wire_bytes": 8007368,
+          "wire_ratio": 1.455,
+          "udp": {
+            "sent": 160,
+            "received": 160,
+            "loss_pct": 0.0,
+            "p50_ms": 43.45,
+            "p99_ms": 138.0,
+            "max_ms": 138.66,
+            "missed_40ms": 160,
+            "missed_80ms": 10,
+            "missed_100ms": 4
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 1018,
+              "bytes": 69256
+            },
+            "tls-down": {
+              "packets": 5467,
+              "bytes": 7938112
+            },
+            "quic-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 1,
+          "direction": "up",
+          "mbps": 4.82,
+          "early_mbps": 24.08,
+          "late_mbps": 3.67,
+          "bytes": 4849664,
+          "retransmits": 0,
+          "cpu_pct_client_server": [
+            0.95,
+            0.95
+          ],
+          "cpu_ms_per_mib_client_server": [
+            19.46,
+            19.46
+          ],
+          "peak_rss_mib_client_server": [
+            35.18,
+            32.95
+          ],
+          "outer_wire_bytes": 6896095,
+          "wire_ratio": 1.422,
+          "udp": {
+            "sent": 160,
+            "received": 160,
+            "loss_pct": 0.0,
+            "p50_ms": 43.81,
+            "p99_ms": 85.91,
+            "max_ms": 137.95,
+            "missed_40ms": 160,
+            "missed_80ms": 2,
+            "missed_100ms": 1
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 4719,
+              "bytes": 6802072
+            },
+            "tls-down": {
+              "packets": 1414,
+              "bytes": 94023
+            },
+            "quic-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "down",
+          "mbps": 17.3,
+          "early_mbps": 31.41,
+          "late_mbps": 15.73,
+          "bytes": 17301504,
+          "retransmits": 32,
+          "cpu_pct_client_server": [
+            3.78,
+            1.43
+          ],
+          "cpu_ms_per_mib_client_server": [
+            22.42,
+            8.48
+          ],
+          "peak_rss_mib_client_server": [
+            37.9,
+            34.66
+          ],
+          "outer_wire_bytes": 25496093,
+          "wire_ratio": 1.474,
+          "udp": {
+            "sent": 160,
+            "received": 160,
+            "loss_pct": 0.0,
+            "p50_ms": 43.7,
+            "p99_ms": 131.68,
+            "max_ms": 135.66,
+            "missed_40ms": 160,
+            "missed_80ms": 5,
+            "missed_100ms": 2
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 4808,
+              "bytes": 282997
+            },
+            "tls-down": {
+              "packets": 17008,
+              "bytes": 25213096
+            },
+            "quic-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "up",
+          "mbps": 20.34,
+          "early_mbps": 99.51,
+          "late_mbps": 14.01,
+          "bytes": 20447232,
+          "retransmits": 1,
+          "cpu_pct_client_server": [
+            1.49,
+            2.55
+          ],
+          "cpu_ms_per_mib_client_server": [
+            7.18,
+            12.31
+          ],
+          "peak_rss_mib_client_server": [
+            42.06,
+            35.01
+          ],
+          "outer_wire_bytes": 28793722,
+          "wire_ratio": 1.408,
+          "udp": {
+            "sent": 160,
+            "received": 160,
+            "loss_pct": 0.0,
+            "p50_ms": 42.19,
+            "p99_ms": 135.06,
+            "max_ms": 136.73,
+            "missed_40ms": 160,
+            "missed_80ms": 5,
+            "missed_100ms": 3
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 19250,
+              "bytes": 28553499
+            },
+            "tls-down": {
+              "packets": 4078,
+              "bytes": 240223
+            },
+            "quic-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        }
+      ]
+    },
+    "1%": {
+      "mihomo-hy2": [
+        {
+          "streams": 1,
+          "direction": "down",
+          "mbps": 506.51,
+          "early_mbps": 466.42,
+          "late_mbps": 503.95,
+          "bytes": 506593280,
+          "retransmits": 58,
+          "cpu_pct_client_server": [
+            35.92,
+            27.94
+          ],
+          "cpu_ms_per_mib_client_server": [
+            7.45,
+            5.8
+          ],
+          "peak_rss_mib_client_server": [
+            78.4,
+            65.45
+          ],
+          "outer_wire_bytes": 606513828,
+          "wire_ratio": 1.197,
+          "udp": {
+            "sent": 160,
+            "received": 156,
+            "loss_pct": 2.5,
+            "p50_ms": 44.26,
+            "p99_ms": 53.66,
+            "max_ms": 58.82,
+            "missed_40ms": 160,
+            "missed_80ms": 4,
+            "missed_100ms": 4
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 42910,
+              "bytes": 4869021
+            },
+            "quic-down": {
+              "packets": 425835,
+              "bytes": 601644807
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 1,
+          "direction": "up",
+          "mbps": 407.4,
+          "early_mbps": 364.38,
+          "late_mbps": 422.79,
+          "bytes": 409862144,
+          "retransmits": 58,
+          "cpu_pct_client_server": [
+            31.72,
+            20.75
+          ],
+          "cpu_ms_per_mib_client_server": [
+            8.14,
+            5.32
+          ],
+          "peak_rss_mib_client_server": [
+            78.4,
+            72.88
+          ],
+          "outer_wire_bytes": 483884691,
+          "wire_ratio": 1.181,
+          "udp": {
+            "sent": 160,
+            "received": 157,
+            "loss_pct": 1.88,
+            "p50_ms": 44.77,
+            "p99_ms": 77.84,
+            "max_ms": 78.59,
+            "missed_40ms": 160,
+            "missed_80ms": 3,
+            "missed_100ms": 3
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 338719,
+              "bytes": 479779327
+            },
+            "quic-down": {
+              "packets": 38664,
+              "bytes": 4105364
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "down",
+          "mbps": 812.44,
+          "early_mbps": 796.51,
+          "late_mbps": 797.68,
+          "bytes": 812122112,
+          "retransmits": 93,
+          "cpu_pct_client_server": [
+            53.75,
+            39.69
+          ],
+          "cpu_ms_per_mib_client_server": [
+            6.42,
+            4.74
+          ],
+          "peak_rss_mib_client_server": [
+            108.81,
+            75.64
+          ],
+          "outer_wire_bytes": 992419588,
+          "wire_ratio": 1.222,
+          "udp": {
+            "sent": 160,
+            "received": 160,
+            "loss_pct": 0.0,
+            "p50_ms": 60.72,
+            "p99_ms": 77.08,
+            "max_ms": 83.17,
+            "missed_40ms": 160,
+            "missed_80ms": 1,
+            "missed_100ms": 0
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 61707,
+              "bytes": 10537177
+            },
+            "quic-down": {
+              "packets": 668859,
+              "bytes": 981882411
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "up",
+          "mbps": 801.01,
+          "early_mbps": 778.95,
+          "late_mbps": 837.57,
+          "bytes": 807141376,
+          "retransmits": 1663,
+          "cpu_pct_client_server": [
+            61.21,
+            36.59
+          ],
+          "cpu_ms_per_mib_client_server": [
+            7.98,
+            4.77
+          ],
+          "peak_rss_mib_client_server": [
+            108.81,
+            94.79
+          ],
+          "outer_wire_bytes": 988097394,
+          "wire_ratio": 1.224,
+          "udp": {
+            "sent": 160,
+            "received": 153,
+            "loss_pct": 4.38,
+            "p50_ms": 55.18,
+            "p99_ms": 78.46,
+            "max_ms": 126.48,
+            "missed_40ms": 160,
+            "missed_80ms": 8,
+            "missed_100ms": 8
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 666648,
+              "bytes": 978616766
+            },
+            "quic-down": {
+              "packets": 58493,
+              "bytes": 9480628
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        }
+      ],
+      "xray-hy2": [
+        {
+          "streams": 1,
+          "direction": "down",
+          "mbps": 491.42,
+          "early_mbps": 433.04,
+          "late_mbps": 491.04,
+          "bytes": 491520000,
+          "retransmits": 117,
+          "cpu_pct_client_server": [
+            25.78,
+            25.67
+          ],
+          "cpu_ms_per_mib_client_server": [
+            5.08,
+            5.06
+          ],
+          "peak_rss_mib_client_server": [
+            60.55,
+            56.89
+          ],
+          "outer_wire_bytes": 576272823,
+          "wire_ratio": 1.172,
+          "udp": {
+            "sent": 160,
+            "received": 160,
+            "loss_pct": 0.0,
+            "p50_ms": 44.33,
+            "p99_ms": 78.29,
+            "max_ms": 83.96,
+            "missed_40ms": 160,
+            "missed_80ms": 1,
+            "missed_100ms": 0
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 28104,
+              "bytes": 3371253
+            },
+            "quic-down": {
+              "packets": 405521,
+              "bytes": 572901570
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 1,
+          "direction": "up",
+          "mbps": 488.81,
+          "early_mbps": 461.68,
+          "late_mbps": 488.84,
+          "bytes": 492044288,
+          "retransmits": 24,
+          "cpu_pct_client_server": [
+            25.62,
+            22.43
+          ],
+          "cpu_ms_per_mib_client_server": [
+            5.48,
+            4.79
+          ],
+          "peak_rss_mib_client_server": [
+            63.83,
+            61.38
+          ],
+          "outer_wire_bytes": 580225692,
+          "wire_ratio": 1.179,
+          "udp": {
+            "sent": 160,
+            "received": 155,
+            "loss_pct": 3.12,
+            "p50_ms": 45.08,
+            "p99_ms": 81.8,
+            "max_ms": 95.36,
+            "missed_40ms": 160,
+            "missed_80ms": 7,
+            "missed_100ms": 5
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 407262,
+              "bytes": 576739479
+            },
+            "quic-down": {
+              "packets": 29898,
+              "bytes": 3486213
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "down",
+          "mbps": 808.37,
+          "early_mbps": 814.76,
+          "late_mbps": 795.71,
+          "bytes": 808845312,
+          "retransmits": 49,
+          "cpu_pct_client_server": [
+            44.48,
+            46.08
+          ],
+          "cpu_ms_per_mib_client_server": [
+            5.78,
+            5.99
+          ],
+          "peak_rss_mib_client_server": [
+            85.75,
+            66.02
+          ],
+          "outer_wire_bytes": 999654584,
+          "wire_ratio": 1.236,
+          "udp": {
+            "sent": 160,
+            "received": 155,
+            "loss_pct": 3.12,
+            "p50_ms": 56.22,
+            "p99_ms": 89.18,
+            "max_ms": 94.68,
+            "missed_40ms": 160,
+            "missed_80ms": 8,
+            "missed_100ms": 5
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 56873,
+              "bytes": 9939686
+            },
+            "quic-down": {
+              "packets": 679798,
+              "bytes": 989714898
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "up",
+          "mbps": 829.72,
+          "early_mbps": 877.34,
+          "late_mbps": 828.46,
+          "bytes": 835715072,
+          "retransmits": 35,
+          "cpu_pct_client_server": [
+            48.83,
+            41.16
+          ],
+          "cpu_ms_per_mib_client_server": [
+            6.15,
+            5.18
+          ],
+          "peak_rss_mib_client_server": [
+            85.75,
+            86.62
+          ],
+          "outer_wire_bytes": 1022556789,
+          "wire_ratio": 1.224,
+          "udp": {
+            "sent": 160,
+            "received": 154,
+            "loss_pct": 3.75,
+            "p50_ms": 55.05,
+            "p99_ms": 75.71,
+            "max_ms": 75.88,
+            "missed_40ms": 160,
+            "missed_80ms": 6,
+            "missed_100ms": 6
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-up": {
+              "packets": 696375,
+              "bytes": 1012920166
+            },
+            "quic-down": {
+              "packets": 56308,
+              "bytes": 9636623
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        }
+      ],
+      "xray-vless": [
+        {
+          "streams": 1,
+          "direction": "down",
+          "mbps": 3.14,
+          "early_mbps": 3.49,
+          "late_mbps": 3.32,
+          "bytes": 3145728,
+          "retransmits": 7,
+          "cpu_pct_client_server": [
+            1.02,
+            0.41
+          ],
+          "cpu_ms_per_mib_client_server": [
+            33.33,
+            13.33
+          ],
+          "peak_rss_mib_client_server": [
+            33.45,
+            32.73
+          ],
+          "outer_wire_bytes": 4287787,
+          "wire_ratio": 1.363,
+          "udp": {
+            "sent": 160,
+            "received": 160,
+            "loss_pct": 0.0,
+            "p50_ms": 44.04,
+            "p99_ms": 136.93,
+            "max_ms": 140.1,
+            "missed_40ms": 160,
+            "missed_80ms": 6,
+            "missed_100ms": 3
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 946,
+              "bytes": 67169
+            },
+            "tls-down": {
+              "packets": 2989,
+              "bytes": 4220618
+            },
+            "quic-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 1,
+          "direction": "up",
+          "mbps": 2.87,
+          "early_mbps": 17.37,
+          "late_mbps": 1.92,
+          "bytes": 2883584,
+          "retransmits": 0,
+          "cpu_pct_client_server": [
+            0.95,
+            0.84
+          ],
+          "cpu_ms_per_mib_client_server": [
+            32.73,
+            29.09
+          ],
+          "peak_rss_mib_client_server": [
+            35.16,
+            33.3
+          ],
+          "outer_wire_bytes": 3837049,
+          "wire_ratio": 1.331,
+          "udp": {
+            "sent": 160,
+            "received": 160,
+            "loss_pct": 0.0,
+            "p50_ms": 43.99,
+            "p99_ms": 139.98,
+            "max_ms": 141.58,
+            "missed_40ms": 160,
+            "missed_80ms": 13,
+            "missed_100ms": 6
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 2721,
+              "bytes": 3784740
+            },
+            "tls-down": {
+              "packets": 676,
+              "bytes": 52309
+            },
+            "quic-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "down",
+          "mbps": 12.06,
+          "early_mbps": 18.86,
+          "late_mbps": 11.53,
+          "bytes": 12058624,
+          "retransmits": 16,
+          "cpu_pct_client_server": [
+            2.55,
+            0.64
+          ],
+          "cpu_ms_per_mib_client_server": [
+            20.87,
+            5.22
+          ],
+          "peak_rss_mib_client_server": [
+            37.52,
+            35.12
+          ],
+          "outer_wire_bytes": 17292244,
+          "wire_ratio": 1.434,
+          "udp": {
+            "sent": 160,
+            "received": 160,
+            "loss_pct": 0.0,
+            "p50_ms": 42.38,
+            "p99_ms": 137.45,
+            "max_ms": 182.7,
+            "missed_40ms": 160,
+            "missed_80ms": 12,
+            "missed_100ms": 7
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 2956,
+              "bytes": 183419
+            },
+            "tls-down": {
+              "packets": 11611,
+              "bytes": 17108825
+            },
+            "quic-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        },
+        {
+          "streams": 4,
+          "direction": "up",
+          "mbps": 11.87,
+          "early_mbps": 62.51,
+          "late_mbps": 14.68,
+          "bytes": 11927552,
+          "retransmits": 0,
+          "cpu_pct_client_server": [
+            1.24,
+            1.86
+          ],
+          "cpu_ms_per_mib_client_server": [
+            10.55,
+            15.82
+          ],
+          "peak_rss_mib_client_server": [
+            42.27,
+            35.47
+          ],
+          "outer_wire_bytes": 15515911,
+          "wire_ratio": 1.301,
+          "udp": {
+            "sent": 160,
+            "received": 160,
+            "loss_pct": 0.0,
+            "p50_ms": 42.47,
+            "p99_ms": 137.49,
+            "max_ms": 138.81,
+            "missed_40ms": 160,
+            "missed_80ms": 15,
+            "missed_100ms": 7
+          },
+          "wire": {
+            "clear-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "clear-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "tls-up": {
+              "packets": 10455,
+              "bytes": 15350392
+            },
+            "tls-down": {
+              "packets": 2647,
+              "bytes": 165519
+            },
+            "quic-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "quic-down": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-up": {
+              "packets": 0,
+              "bytes": 0
+            },
+            "gre-down": {
+              "packets": 0,
+              "bytes": 0
+            }
+          }
+        }
+      ]
+    }
+  }
+}

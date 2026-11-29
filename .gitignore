@@ -1,0 +1,10 @@
+/target
+__pycache__/
+*.pyc
+.DS_Store
+
+# Prebuilt binaries and release archives
+bench/bin-*
+dist/**/*.tar.gz
+dist/**/perekatd-*
+dist/**/SHA256SUMS

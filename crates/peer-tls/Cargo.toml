@@ -1,0 +1,13 @@
+[package]
+name = "perekat-peer-tls"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls-pemfile = "2.2"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["net", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }

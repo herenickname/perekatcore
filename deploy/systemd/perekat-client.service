@@ -1,0 +1,32 @@
+[Unit]
+Description=Perekat M3 Multipath VPN Gateway (Client)
+Documentation=https://github.com/herenickname/perekatcore
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/bin/perekatd check-config --config /etc/perekat/client.json
+ExecStart=/usr/local/bin/perekatd run --config /etc/perekat/client.json
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+KillSignal=SIGTERM
+
+# Runtime directories (gateway lease requires 0700 on /run/perekat-gateway)
+RuntimeDirectory=perekat perekat-gateway
+RuntimeDirectoryMode=0700
+LimitNOFILE=65536
+OOMScoreAdjust=-500
+
+# Hardening compatible with TUN (/dev/net/tun), SO_BINDTODEVICE, nftables, and policy routing
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/perekat /run/perekat-gateway
+
+[Install]
+WantedBy=multi-user.target

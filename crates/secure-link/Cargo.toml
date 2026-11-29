@@ -1,0 +1,11 @@
+[package]
+name = "perekat-secure-link"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+snow = { version = "=0.10.0", features = ["ring-accelerated"] }
+subtle = "=2.6.1"
+zeroize = "=1.8.2"

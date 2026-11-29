@@ -1,0 +1,891 @@
+use std::collections::HashSet;
+use std::fs;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Client,
+    Server,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub role: Role,
+    pub private_key_file: PathBuf,
+    pub peer_public_key: String,
+    pub tun: Tunnel,
+    pub paths: Vec<NetworkPath>,
+    #[serde(default = "default_floor")]
+    pub floor_outer_mtu: u16,
+    #[serde(default = "default_rekey_seconds")]
+    pub rekey_seconds: u64,
+    pub stats_file: Option<PathBuf>,
+    pub gateway: Option<perekat_gateway::GatewayConfig>,
+    pub dns: Option<perekat_dns::DnsConfig>,
+    #[serde(default)]
+    pub traffic: Traffic,
+    #[serde(default)]
+    pub split_tcp: Option<SplitTcpConfig>,
+}
+
+fn default_split_port() -> u16 {
+    4443
+}
+fn default_origin_cc() -> String {
+    "bbr".to_owned()
+}
+fn default_split_sock_buf() -> usize {
+    4 * 1024 * 1024
+}
+fn default_split_lowat() -> usize {
+    65536
+}
+fn default_split_stream_win() -> usize {
+    8 * 1024 * 1024
+}
+fn default_split_total_mem() -> usize {
+    64 * 1024 * 1024
+}
+fn default_split_scheduler() -> String {
+    "auto".to_owned()
+}
+fn default_split_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SplitTcpConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_split_port")]
+    pub listen_port: u16,
+    #[serde(default = "default_origin_cc")]
+    pub origin_cc: String,
+    #[serde(default = "default_split_sock_buf")]
+    pub socket_buffer_bytes: usize,
+    #[serde(default = "default_split_lowat")]
+    pub notsent_lowat_bytes: usize,
+    #[serde(default = "default_split_stream_win")]
+    pub max_stream_window_bytes: usize,
+    #[serde(default = "default_split_total_mem")]
+    pub max_total_memory_bytes: usize,
+    #[serde(default = "default_split_scheduler")]
+    pub scheduler: String,
+    #[serde(default = "default_split_true")]
+    pub install_nft: bool,
+}
+
+impl Default for SplitTcpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen_port: default_split_port(),
+            origin_cc: default_origin_cc(),
+            socket_buffer_bytes: default_split_sock_buf(),
+            notsent_lowat_bytes: default_split_lowat(),
+            max_stream_window_bytes: default_split_stream_win(),
+            max_total_memory_bytes: default_split_total_mem(),
+            scheduler: default_split_scheduler(),
+            install_nft: true,
+        }
+    }
+}
+
+fn default_floor() -> u16 {
+    1200
+}
+fn default_rekey_seconds() -> u64 {
+    120
+}
+fn default_outer_mtu() -> u16 {
+    1500
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tunnel {
+    pub name: String,
+    pub local: Ipv4Addr,
+    pub peer: Ipv4Addr,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Transport {
+    #[default]
+    Udp,
+    Tls,
+    Gre,
+    Quic,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsPath {
+    pub ca_file: PathBuf,
+    pub cert_file: PathBuf,
+    pub key_file: PathBuf,
+    pub server_name: Option<String>,
+    pub peer_cert_sha256: Option<String>,
+    pub record_mtu: Option<u16>,
+    #[serde(default)]
+    pub connections: Option<u8>,
+    #[serde(default)]
+    pub alpn: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuicPath {
+    pub ca_file: PathBuf,
+    pub cert_file: PathBuf,
+    pub key_file: PathBuf,
+    pub peer_cert_file: PathBuf,
+    pub server_name: Option<String>,
+    #[serde(default)]
+    pub congestion_control: Option<String>,
+    #[serde(default)]
+    pub alpn: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkPath {
+    pub name: String,
+    pub gre_key_file: Option<PathBuf>,
+    #[serde(default)]
+    pub transport: Transport,
+    pub tls: Option<TlsPath>,
+    pub quic: Option<QuicPath>,
+    pub local: SocketAddr,
+    pub peer: Option<SocketAddr>,
+    pub ifindex: Option<u32>,
+    #[serde(default = "default_outer_mtu")]
+    pub outer_mtu: u16,
+}
+
+impl NetworkPath {
+    pub fn overhead(&self, udp_overhead: u16) -> u16 {
+        let ip = if self.local.is_ipv4() { 20 } else { 40 };
+        match self.transport {
+            Transport::Gre => udp_overhead - 4 + perekat_linux_io::GRE_ENVELOPE_OVERHEAD as u16,
+            // Single-crypto QUIC v1 DATAGRAM with 4-byte CID (1 + 4 + 4 + 16 + 3 = 28B on UDP).
+            Transport::Quic => ip + 8 + 28,
+            // Single-crypto mTLS 1.3 TCP stream with 2B length framing.
+            Transport::Tls => ip + 4,
+            Transport::Udp => udp_overhead,
+        }
+    }
+    /// The path policy uses outer L3 accounting units; on TLS this expresses
+    /// the bounded stream record ceiling without adding Noise overhead.
+    pub fn policy_ceiling(&self, overhead: u16) -> u16 {
+        let path_overhead = self.overhead(overhead);
+        match &self.tls {
+            Some(tls) => tls
+                .record_mtu
+                .map(|r| r.saturating_add(path_overhead))
+                .unwrap_or(self.outer_mtu),
+            None => self.outer_mtu,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Traffic {
+    /// Opt in to flow affinity across freshly proven transports for bulk TCP.
+    #[serde(default)]
+    pub multipath_tcp: bool,
+    /// Apply exploratory weighting from passively observed receipt rates.
+    #[serde(default)]
+    pub multipath_rate_bias: bool,
+    /// L3 multipath selection mode: "datagram-first" (default) keeps TCP/443 as
+    /// hot standby to avoid L3 TCP-over-TCP; "balanced" spreads across all paths.
+    #[serde(default)]
+    pub multipath_mode: Option<String>,
+    /// Include current TCP endpoint tuples and path IDs in private status output.
+    #[serde(default)]
+    pub flow_affinity_receipts: bool,
+    #[serde(default)]
+    pub compact_mtu: Option<bool>,
+    #[serde(default)]
+    pub compact_six: Option<bool>,
+    /// Linux recvmmsg batches outer UDP receive only; the wire format is unchanged.
+    #[serde(default)]
+    pub batch_receive: Option<bool>,
+    #[serde(default)]
+    pub probe_repair: Option<bool>,
+    #[serde(default)]
+    pub tun_gso: Option<bool>,
+    #[serde(default)]
+    pub tun_gro: Option<bool>,
+    #[serde(default)]
+    pub batch_send: Option<bool>,
+    /// Monitor alternate paths while carrying traffic. Optional classification
+    /// rules can restrict early switching to explicitly selected packets.
+    #[serde(default)]
+    pub fast_roaming: Option<bool>,
+    #[serde(default)]
+    pub bulk_fec: Option<bool>,
+    #[serde(default)]
+    pub bulk_fec_dual: Option<bool>,
+    #[serde(default)]
+    pub bulk_arq: Option<bool>,
+    #[serde(default)]
+    pub arq_fec: Option<bool>,
+    #[serde(default)]
+    pub realtime_udp_ports: Vec<u16>,
+    pub outer_realtime_dscp: Option<u8>,
+    #[serde(default)]
+    pub realtime_dscp: Vec<u8>,
+}
+
+impl Traffic {
+    // Recovery is negotiated per path. Unspecified child features follow the
+    // parent, so one explicit opt-out disables the entire dependent subtree.
+    pub fn fec_enabled(&self) -> bool {
+        self.bulk_fec.unwrap_or(true)
+    }
+    pub fn dual_enabled(&self) -> bool {
+        self.bulk_fec_dual.unwrap_or_else(|| self.fec_enabled())
+    }
+    pub fn arq_enabled(&self) -> bool {
+        self.bulk_arq.unwrap_or_else(|| self.fec_enabled())
+    }
+    pub fn hybrid_enabled(&self) -> bool {
+        self.arq_fec.unwrap_or_else(|| self.arq_enabled())
+    }
+
+    /// Unmarked installations use the general roaming policy automatically.
+    /// Existing explicit classifiers keep their opt-in fast policy.
+    pub fn roaming_enabled(&self) -> bool {
+        self.fast_roaming
+            .unwrap_or_else(|| self.multipath_tcp || self.shared_path())
+    }
+    pub fn shared_path(&self) -> bool {
+        self.realtime_udp_ports.is_empty() && self.realtime_dscp.is_empty()
+    }
+    pub fn multipath_datagram_first(&self) -> bool {
+        self.multipath_mode.as_deref() != Some("balanced")
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> io::Result<Self> {
+        let text = fs::read(path)?;
+        let mut config: Self = serde_json::from_slice(&text).map_err(|e| invalid(e.to_string()))?;
+        if std::env::var_os("PEREKAT_MULTIPATH_TCP").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            config.traffic.multipath_tcp = true;
+        }
+        config.validate()?;
+        if let Some(stats) = &config.stats_file {
+            // An atomic replacement must not replace the configuration or a
+            // key file, including an existing alternate name for either.
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(stat) = fs::metadata(stats) {
+                let tls_files = config
+                    .paths
+                    .iter()
+                    .filter_map(|p| p.tls.as_ref())
+                    .flat_map(|t| {
+                        [
+                            t.ca_file.as_path(),
+                            t.cert_file.as_path(),
+                            t.key_file.as_path(),
+                        ]
+                    });
+                let quic_files = config.paths.iter().filter_map(|p| p.quic.as_ref()).flat_map(|q| {
+                    [
+                        q.ca_file.as_path(),
+                        q.cert_file.as_path(),
+                        q.key_file.as_path(),
+                        q.peer_cert_file.as_path(),
+                    ]
+                });
+                for protected in [path, config.private_key_file.as_path()]
+                    .into_iter()
+                    .chain(tls_files)
+                    .chain(quic_files)
+                    .chain(config.paths.iter().filter_map(|p| p.gre_key_file.as_deref()))
+                {
+                    if fs::metadata(protected)
+                        .is_ok_and(|m| m.dev() == stat.dev() && m.ino() == stat.ino())
+                    {
+                        return Err(invalid("stats_file aliases configuration or private key"));
+                    }
+                }
+            }
+        }
+        Ok(config)
+    }
+
+    pub fn key(&self) -> io::Result<[u8; 32]> {
+        let mut key = [0; 32];
+        hex::decode_to_slice(&self.peer_public_key, &mut key)
+            .map_err(|_| invalid("peer_public_key must be 64 hex digits"))?;
+        if key == [0; 32] {
+            return Err(invalid("peer public key is zero"));
+        }
+        Ok(key)
+    }
+
+    pub fn largest_overhead(&self) -> u16 {
+        self.paths
+            .iter()
+            .map(|p| p.overhead(self.overhead()))
+            .max()
+            .expect("validated nonempty paths")
+    }
+    #[cfg(target_os = "linux")]
+    pub fn max_record_plain(&self) -> u16 {
+        let udp = self.overhead();
+        self.paths
+            .iter()
+            .map(|p| p.policy_ceiling(udp) - p.overhead(udp))
+            .max()
+            .expect("validated paths")
+    }
+    pub fn overhead(&self) -> u16 {
+        let outer_ip = if self.paths[0].local.is_ipv4() {
+            20
+        } else {
+            40
+        };
+        outer_ip + 8 + perekat_secure_link::DATA_OVERHEAD as u16
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        self.key()?;
+        if self.traffic.hybrid_enabled() && !self.traffic.arq_enabled() {
+            return Err(invalid("arq_fec requires bulk_arq"));
+        }
+        if self.traffic.arq_enabled() && !self.traffic.fec_enabled() {
+            return Err(invalid("bulk_arq requires bulk_fec"));
+        }
+        if self.traffic.dual_enabled() && !self.traffic.fec_enabled() {
+            return Err(invalid("bulk_fec_dual requires bulk_fec"));
+        }
+        if !(5..=3600).contains(&self.rekey_seconds) {
+            return Err(invalid("rekey_seconds must be 5 through 3600"));
+        }
+        if let Some(dns) = &self.dns {
+            dns.validate()?;
+        }
+        if self.paths.is_empty() || self.paths.len() > 8 {
+            return Err(invalid("configure 1 to 8 paths"));
+        }
+        if self.tun.name.is_empty()
+            || self.tun.name.len() > 15
+            || self.tun.name == "lo"
+            || !self.tun.name.as_bytes()[0].is_ascii_alphanumeric()
+            || !self
+                .tun
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+        {
+            return Err(invalid("invalid TUN interface name"));
+        }
+        if !self.private_key_file.is_absolute() {
+            return Err(invalid("private_key_file must be absolute"));
+        }
+        if let Some(path) = &self.stats_file {
+            if !path.is_absolute() || path == &self.private_key_file {
+                return Err(invalid("stats_file must be a separate absolute path"));
+            }
+        }
+        let own = self.tun.local;
+        let peer = self.tun.peer;
+        if let Some(gw) = &self.gateway {
+            use perekat_gateway::GatewayConfig;
+            if !matches!(
+                (self.role, gw),
+                (Role::Client, GatewayConfig::Client { .. })
+                    | (Role::Server, GatewayConfig::Server { .. })
+            ) {
+                return Err(invalid("gateway mode does not match endpoint role"));
+            }
+            gw.validate(&self.tun.name, own, peer)?;
+        }
+        if own == peer
+            || [own, peer].iter().any(|a| {
+                a.is_unspecified() || a.is_multicast() || a.is_broadcast() || a.is_loopback()
+            })
+        {
+            return Err(invalid(
+                "tun.local and tun.peer must be distinct unicast IPv4 addresses",
+            ));
+        }
+        if self.floor_outer_mtu < 576 + self.largest_overhead() {
+            return Err(invalid("probe floor leaves fewer than 576 inner bytes"));
+        }
+        let mut names = HashSet::new();
+        let mut sockets = HashSet::new();
+        for (i, p) in self.paths.iter().enumerate() {
+            if p.name.is_empty()
+                || !names.insert(&p.name)
+                || (p.transport != Transport::Gre
+                    && !sockets.insert((p.transport, p.local, p.ifindex)))
+            {
+                return Err(invalid(
+                    "path names and local socket bindings must be unique",
+                ));
+            }
+            if p.local.port() != 0
+                && matches!(p.transport, Transport::Udp | Transport::Quic)
+                && self.paths[..i].iter().any(|other| {
+                    matches!(other.transport, Transport::Udp | Transport::Quic)
+                        && (p.transport == Transport::Quic || other.transport == Transport::Quic)
+                        && other.local == p.local
+                        && (other.ifindex.is_none()
+                            || p.ifindex.is_none()
+                            || other.ifindex == p.ifindex)
+                })
+            {
+                return Err(invalid("QUIC and Noise UDP require distinct socket bindings"));
+            }
+            if (p.transport == Transport::Gre) != p.gre_key_file.is_some() {
+                return Err(invalid("gre_key_file is required exclusively for GRE"));
+            }
+            if p.gre_key_file.as_ref().is_some_and(|key| {
+                !key.is_absolute() || key == &self.private_key_file || Some(key) == self.stats_file.as_ref()
+            }) {
+                return Err(invalid("gre_key_file must be absolute and separate from other keys and stats"));
+            }
+            match (p.transport, &p.tls, &p.quic) {
+                (Transport::Udp, None, None) => {}
+                (Transport::Gre, None, None) => {
+                    // Linux fans raw GRE ingress out to matching sockets. A
+                    // pinned peer distinguishes peers on one device. If the
+                    // pair is identical, only distinct explicit devices prove
+                    // that their receive domains will be disjoint.
+                    if self.paths[..i].iter().any(|old| {
+                        old.transport == Transport::Gre
+                            && old.local == p.local
+                            && old.peer == p.peer
+                            && (p.ifindex.is_none()
+                                || old.ifindex.is_none()
+                                || p.ifindex == old.ifindex)
+                    }) {
+                        return Err(invalid(
+                            "duplicate GRE peer pair requires distinct explicit interfaces",
+                        ));
+                    }
+                    let (SocketAddr::V4(local), Some(SocketAddr::V4(peer))) = (p.local, p.peer)
+                    else {
+                        return Err(invalid("native GRE requires a fixed IPv4 pair"));
+                    };
+                    let unicast = |a: &std::net::Ipv4Addr| (1..224).contains(&a.octets()[0]);
+                    if local.port() != 0
+                        || peer.port() != 0
+                        || !unicast(local.ip())
+                        || !unicast(peer.ip())
+                        || local.ip() == peer.ip()
+                    {
+                        return Err(invalid(
+                            "native GRE requires distinct unicast IPv4 addresses with port zero",
+                        ));
+                    }
+                }
+                (Transport::Tls, Some(tls), None) => {
+                    if [&tls.ca_file, &tls.cert_file, &tls.key_file]
+                        .iter()
+                        .any(|path| !path.is_absolute())
+                    {
+                        return Err(invalid("TLS credential files must have absolute paths"));
+                    }
+                    if self.role == Role::Client
+                        && tls.server_name.as_ref().is_none_or(|name| name.is_empty())
+                    {
+                        return Err(invalid("TLS clients require tls.server_name"));
+                    }
+                    if tls.peer_cert_sha256.as_ref().is_some_and(|pin| {
+                        pin.len() != 64 || !pin.bytes().all(|v| v.is_ascii_hexdigit())
+                    }) {
+                        return Err(invalid("tls.peer_cert_sha256 must be a 32-byte hex digest"));
+                    }
+                    if tls.connections.is_some_and(|n| !(1..=4).contains(&n)) {
+                        return Err(invalid("tls.connections must be 1 through 4"));
+                    }
+                    if tls.alpn.as_ref().is_some_and(|list| {
+                        !(1..=8).contains(&list.len())
+                            || list.iter().any(|s| s.is_empty() || s.len() > 255)
+                    }) {
+                        return Err(invalid(
+                            "alpn must contain 1 to 8 non-empty entries up to 255 bytes",
+                        ));
+                    }
+                    let path_overhead = p.overhead(self.overhead());
+                    let ceiling = p.policy_ceiling(self.overhead());
+                    let record = ceiling.saturating_sub(path_overhead);
+                    if ceiling < self.floor_outer_mtu || !(576..=9216).contains(&record) {
+                        return Err(invalid(
+                            "tls.record_mtu must accommodate the probe floor and not exceed 9216",
+                        ));
+                    }
+                    if self.stats_file.as_ref().is_some_and(|path| {
+                        [&tls.ca_file, &tls.cert_file, &tls.key_file].contains(&path)
+                    }) {
+                        return Err(invalid("stats_file aliases a TLS credential"));
+                    }
+                }
+                (Transport::Quic, None, Some(quic)) => {
+                    if quic
+                        .congestion_control
+                        .as_deref()
+                        .is_some_and(|cc| !matches!(cc, "bbr" | "cubic"))
+                    {
+                        return Err(invalid("quic.congestion_control must be bbr or cubic"));
+                    }
+                    if quic.alpn.as_ref().is_some_and(|list| {
+                        !(1..=8).contains(&list.len())
+                            || list.iter().any(|s| s.is_empty() || s.len() > 255)
+                    }) {
+                        return Err(invalid(
+                            "alpn must contain 1 to 8 non-empty entries up to 255 bytes",
+                        ));
+                    }
+                    let paths = [&quic.ca_file, &quic.cert_file, &quic.key_file, &quic.peer_cert_file];
+                    if paths.iter().any(|path| !path.is_absolute()) {
+                        return Err(invalid("QUIC credential files must have absolute paths"));
+                    }
+                    if self.stats_file.as_ref().is_some_and(|path| paths.contains(&path)) {
+                        return Err(invalid("stats_file aliases a QUIC credential"));
+                    }
+                    if self.role == Role::Client
+                        && quic.server_name.as_ref().is_none_or(|name| {
+                            name.is_empty() || name.parse::<std::net::IpAddr>().is_ok()
+                        })
+                    {
+                        return Err(invalid("QUIC clients require a DNS name in quic.server_name"));
+                    }
+                    let udp_headers = if p.local.is_ipv4() { 28 } else { 48 };
+                    if p.outer_mtu < 1200 + udp_headers {
+                        return Err(invalid("QUIC v1 outer MTU must fit a 1200-byte UDP payload"));
+                    }
+                }
+                _ => {
+                    return Err(invalid(
+                        "configure exactly the credential object for transport tls or quic",
+                    ))
+                }
+            }
+            if p.local.is_ipv4() != self.paths[0].local.is_ipv4()
+                || p.peer
+                    .is_some_and(|peer| peer.is_ipv4() != p.local.is_ipv4())
+            {
+                return Err(invalid(
+                    "all endpoints in this config must share an outer address family",
+                ));
+            }
+            if self.role == Role::Client && p.peer.is_none() {
+                return Err(invalid("client paths require a peer address"));
+            }
+            let bad_ip = |a: std::net::IpAddr| {
+                a.is_unspecified()
+                    || a.is_multicast()
+                    || a == std::net::IpAddr::V4(own)
+                    || a == std::net::IpAddr::V4(peer)
+            };
+            if bad_ip(p.local.ip())
+                || (p.transport != Transport::Gre
+                    && p.local.port() == 0
+                    && self.role == Role::Server)
+                || p.peer.is_some_and(|remote| {
+                    (p.transport != Transport::Gre && remote.port() == 0)
+                        || bad_ip(remote.ip())
+                        || remote == p.local
+                })
+            {
+                return Err(invalid("invalid or recursive underlay endpoint"));
+            }
+            if p.outer_mtu < self.floor_outer_mtu || p.outer_mtu > 9216 || p.ifindex == Some(0) {
+                return Err(invalid(
+                    "outer_mtu must be between floor_outer_mtu and 9216; ifindex must be positive",
+                ));
+            }
+        }
+        if self.traffic.outer_realtime_dscp.is_some_and(|n| n > 63)
+            || self.traffic.realtime_dscp.iter().any(|&n| n > 63)
+            || self.traffic.realtime_udp_ports.contains(&0)
+        {
+            return Err(invalid("invalid realtime DSCP or UDP port"));
+        }
+        if self
+            .traffic
+            .multipath_mode
+            .as_deref()
+            .is_some_and(|m| !matches!(m, "datagram-first" | "balanced"))
+        {
+            return Err(invalid(
+                "traffic.multipath_mode must be datagram-first or balanced",
+            ));
+        }
+        if let Some(st) = self.split_tcp.as_ref().filter(|s| s.enabled) {
+            if st.listen_port < 1024 {
+                return Err(invalid("split_tcp.listen_port must be >= 1024"));
+            }
+            if !matches!(st.origin_cc.as_str(), "bbr" | "cubic" | "auto") {
+                return Err(invalid("split_tcp.origin_cc must be bbr, cubic, or auto"));
+            }
+            if !matches!(st.scheduler.as_str(), "auto" | "stripe" | "per_flow") {
+                return Err(invalid("split_tcp.scheduler must be auto, stripe, or per_flow"));
+            }
+            if st.max_stream_window_bytes < 256 * 1024
+                || st.max_total_memory_bytes < st.max_stream_window_bytes
+                || st.socket_buffer_bytes < 64 * 1024
+            {
+                return Err(invalid("invalid split_tcp buffer or window limits"));
+            }
+            if self.gateway.is_none() {
+                return Err(invalid("split_tcp requires gateway configuration"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod carrier_config_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn udp() -> Value {
+        json!({"name":"datagram", "local":"192.0.2.2:443", "outer_mtu":1500})
+    }
+
+    fn stream() -> Value {
+        json!({"name":"stream", "transport":"tls", "local":"192.0.2.2:443",
+               "tls":{"ca_file":"/keys/ca.pem","cert_file":"/keys/leaf.pem","key_file":"/keys/tls.key"}})
+    }
+
+    fn config(paths: Vec<Value>) -> Config {
+        serde_json::from_value(json!({"role":"server","private_key_file":"/keys/noise",
+            "peer_public_key":"01".repeat(32),"paths":paths,
+            "tun":{"name":"rt0","local":"10.7.0.1","peer":"10.7.0.2"}}))
+        .unwrap()
+    }
+
+    #[test]
+    fn port_namespaces_and_record_budget() {
+        let c = config(vec![udp(), stream()]);
+        c.validate().unwrap();
+        assert_eq!(c.paths[0].transport, Transport::Udp);
+        assert_eq!(c.paths[0].policy_ceiling(c.overhead()), 1500);
+        assert_eq!(
+            c.paths[1].policy_ceiling(c.overhead()) - c.paths[1].overhead(c.overhead()),
+            1476
+        );
+        let mut explicit = stream();
+        explicit["tls"]["record_mtu"] = json!(1500);
+        assert_eq!(config(vec![explicit]).paths[0].policy_ceiling(48), 1524);
+        let mut another = stream();
+        another["name"] = json!("also-stream");
+        assert!(config(vec![stream(), another]).validate().is_err());
+    }
+
+    #[test]
+    fn gre_has_fixed_ipv4_pair_and_its_own_header_budget() {
+        let gre =
+            json!({"name":"gre","transport":"gre","local":"192.0.2.2:0","peer":"192.0.2.1:0","gre_key_file":"/keys/gre"});
+        let c = config(vec![udp(), gre.clone(), stream()]);
+        c.validate().unwrap();
+        assert_eq!(c.paths[0].overhead(c.overhead()), 48);
+        assert_eq!(c.paths[1].overhead(c.overhead()), 44);
+        assert_eq!(c.paths[2].overhead(c.overhead()), 24);
+        assert_eq!(c.largest_overhead(), 48);
+        assert_eq!(config(vec![gre.clone()]).largest_overhead(), 44);
+        for value in [json!(null), json!("key.bin"), json!("/keys/noise")] {
+            let mut p = gre.clone();
+            p["gre_key_file"] = value;
+            assert!(config(vec![p]).validate().is_err());
+        }
+        for value in [
+            json!(null),
+            json!("192.0.2.1:443"),
+            json!("192.0.2.2:0"),
+            json!("224.0.0.1:0"),
+            json!("[2001:db8::1]:0"),
+        ] {
+            let mut p = gre.clone();
+            p["peer"] = value;
+            assert!(config(vec![p]).validate().is_err());
+        }
+    }
+
+    #[test]
+    fn gre_socket_identity_includes_both_ipv4_addresses_and_disjoint_devices() {
+        let path = |label: &str, peer: &str, index: Option<u32>| json!({"name":label,"transport":"gre","local":"192.0.2.2:0","peer":peer,"ifindex":index,"gre_key_file":"/keys/gre"});
+        for (a, b) in [
+            (Some(5), None),
+            (None, Some(5)),
+            (None, None),
+            (Some(5), Some(5)),
+        ] {
+            assert!(config(vec![
+                path("one", "192.0.2.1:0", a),
+                path("two", "192.0.2.1:0", b)
+            ])
+            .validate()
+            .is_err());
+        }
+        assert!(config(vec![
+            path("one", "192.0.2.1:0", Some(5)),
+            path("two", "192.0.2.1:0", Some(7))
+        ])
+        .validate()
+        .is_ok());
+        for (a, b) in [(Some(5), Some(5)), (None, None), (Some(5), None)] {
+            assert!(config(vec![
+                path("one", "192.0.2.1:0", a),
+                path("two", "192.0.2.3:0", b)
+            ])
+            .validate()
+            .is_ok());
+        }
+        for prototype in [udp(), stream()] {
+            let mut other = prototype.clone();
+            other["name"] = json!("different-name");
+            assert!(config(vec![prototype.clone(), other.clone()])
+                .validate()
+                .is_err());
+            other["ifindex"] = json!(8);
+            assert!(config(vec![prototype.clone(), other]).validate().is_ok());
+        }
+    }
+
+    #[test]
+    fn tls_identity_and_lengths_are_explicit() {
+        let mut t = stream();
+        t["tls"]["peer_cert_sha256"] = json!("incomplete");
+        assert!(config(vec![t]).validate().is_err());
+        for n in [100, 65535] {
+            let mut t = stream();
+            t["tls"]["record_mtu"] = json!(n);
+            assert!(config(vec![t]).validate().is_err());
+        }
+        let mut t = stream();
+        t["transport"] = json!("udp");
+        assert!(config(vec![t]).validate().is_err());
+        let mut t = stream();
+        t.as_object_mut().unwrap().remove("tls");
+        assert!(config(vec![t]).validate().is_err());
+        let mut t = stream();
+        t["peer"] = json!("192.0.2.1:443");
+        t["local"] = json!("192.0.2.2:0");
+        let mut c = config(vec![t]);
+        c.role = Role::Client;
+        assert!(c.validate().is_err());
+        c.paths[0].tls.as_mut().unwrap().server_name = Some("perekat.test".to_owned());
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn custom_alpn_validation_on_tls_and_quic() {
+        let base_tls = stream();
+        assert_eq!(config(vec![base_tls.clone()]).paths[0].tls.as_ref().unwrap().alpn, None);
+
+        let mut valid_tls = base_tls.clone();
+        valid_tls["tls"]["alpn"] = json!(["h2", "http/1.1"]);
+        config(vec![valid_tls]).validate().unwrap();
+
+        for bad in [json!([]), json!([""])] {
+            let mut p = base_tls.clone();
+            p["tls"]["alpn"] = bad;
+            assert!(config(vec![p]).validate().is_err());
+        }
+
+        let base_quic = json!({
+            "name": "quic",
+            "transport": "quic",
+            "local": "192.0.2.2:443",
+            "quic": {
+                "ca_file": "/keys/ca.pem",
+                "cert_file": "/keys/leaf.pem",
+                "key_file": "/keys/quic.key",
+                "peer_cert_file": "/keys/peer.pem"
+            }
+        });
+        assert_eq!(config(vec![base_quic.clone()]).paths[0].quic.as_ref().unwrap().alpn, None);
+
+        let mut valid_quic = base_quic.clone();
+        valid_quic["quic"]["alpn"] = json!(["h3"]);
+        config(vec![valid_quic]).validate().unwrap();
+
+        for bad in [json!([]), json!([""])] {
+            let mut p = base_quic.clone();
+            p["quic"]["alpn"] = bad;
+            assert!(config(vec![p]).validate().is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod universal_defaults {
+    use super::Traffic;
+    #[test]
+    fn offload_preferences_preserve_unmarked_roaming_and_support_opt_out() {
+        for (json, gso, gro) in [
+            ("{}", None, None),
+            (r#"{"tun_gso":false}"#, Some(false), None),
+            (
+                r#"{"tun_gso":true,"tun_gro":false}"#,
+                Some(true),
+                Some(false),
+            ),
+        ] {
+            let traffic: Traffic = serde_json::from_str(json).unwrap();
+            assert_eq!((traffic.tun_gso, traffic.tun_gro), (gso, gro));
+            assert!(traffic.shared_path() && traffic.roaming_enabled());
+        }
+    }
+
+    #[test]
+    fn recovery_defaults_inherit_explicit_parent_settings() {
+        let auto = Traffic::default();
+        assert!(
+            auto.fec_enabled()
+                && auto.dual_enabled()
+                && auto.arq_enabled()
+                && auto.hybrid_enabled()
+        );
+        let off: Traffic = serde_json::from_str(r#"{"bulk_fec":false}"#).unwrap();
+        assert!(
+            !off.fec_enabled()
+                && !off.dual_enabled()
+                && !off.arq_enabled()
+                && !off.hybrid_enabled()
+        );
+        let parity: Traffic = serde_json::from_str(r#"{"bulk_arq":false}"#).unwrap();
+        assert!(
+            parity.fec_enabled()
+                && parity.dual_enabled()
+                && !parity.arq_enabled()
+                && !parity.hybrid_enabled()
+        );
+    }
+
+    #[test]
+    fn plain_installation_and_explicit_overrides() {
+        assert!(Traffic::default().roaming_enabled());
+        for input in [r#"{}"#, r#"{"realtime_udp_ports":[],"realtime_dscp":[]}"#] {
+            let t: Traffic = serde_json::from_str(input).unwrap();
+            assert!(t.shared_path() && t.roaming_enabled());
+        }
+        let off: Traffic = serde_json::from_str(r#"{"fast_roaming":false}"#).unwrap();
+        assert!(off.shared_path() && !off.roaming_enabled());
+        let explicit: Traffic = serde_json::from_str(r#"{"realtime_udp_ports":[50000]}"#).unwrap();
+        assert!(!explicit.shared_path() && !explicit.roaming_enabled());
+    }
+}

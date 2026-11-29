@@ -1,0 +1,5458 @@
+{
+  "binary": "bench/bin-m1-perekatd-arm64",
+  "sha256": "8c3842bfe91a900d656c55c15d834a85e0e91bc9b5356ef2fea84bb705fa0e1c",
+  "rate_mbps": 900,
+  "rtts": [
+    24.0,
+    40.0
+  ],
+  "loss_rtt": 40.0,
+  "asym_rtt": 40.0,
+  "seconds": 8,
+  "quic_cc": null,
+  "tls_conns": null,
+  "multipath_mode": null,
+  "suites": {
+    "mtu": {
+      "1500": {
+        "gre": {
+          "max_df_inner_ipv4_bytes": 1462,
+          "best_passed": true,
+          "next_byte_failed": true,
+          "client_tun_mtu": 1462,
+          "server_tun_mtu": 1462,
+          "client_paths": [
+            {
+              "name": "gre",
+              "transport": "gre",
+              "ready": true,
+              "inner_mtu": 1456,
+              "logical_inner_mtu": 1462,
+              "srtt_us": 26708,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 12825,
+              "inner_rx_bytes": 12825,
+              "parallel_tcp_eligible": false
+            }
+          ],
+          "server_paths": [
+            {
+              "name": "gre",
+              "transport": "gre",
+              "ready": true,
+              "inner_mtu": 1456,
+              "logical_inner_mtu": 1462,
+              "srtt_us": 27130,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 12825,
+              "inner_rx_bytes": 12825,
+              "parallel_tcp_eligible": false
+            }
+          ]
+        },
+        "quic": {
+          "max_df_inner_ipv4_bytes": 1438,
+          "best_passed": true,
+          "next_byte_failed": true,
+          "client_tun_mtu": 1438,
+          "server_tun_mtu": 1438,
+          "client_paths": [
+            {
+              "name": "quic",
+              "transport": "quic",
+              "ready": true,
+              "inner_mtu": 1438,
+              "logical_inner_mtu": 1438,
+              "srtt_us": 27620,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 8377,
+              "inner_rx_bytes": 8377,
+              "parallel_tcp_eligible": false
+            }
+          ],
+          "server_paths": [
+            {
+              "name": "quic",
+              "transport": "quic",
+              "ready": true,
+              "inner_mtu": 1438,
+              "logical_inner_mtu": 1438,
+              "srtt_us": 27352,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 8377,
+              "inner_rx_bytes": 8377,
+              "parallel_tcp_eligible": false
+            }
+          ]
+        },
+        "tls": {
+          "max_df_inner_ipv4_bytes": 1476,
+          "best_passed": true,
+          "next_byte_failed": true,
+          "client_tun_mtu": 1476,
+          "server_tun_mtu": 1476,
+          "client_paths": [
+            {
+              "name": "tls",
+              "transport": "tls",
+              "ready": true,
+              "inner_mtu": 1476,
+              "logical_inner_mtu": 1476,
+              "srtt_us": 28104,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 14384,
+              "inner_rx_bytes": 14384,
+              "parallel_tcp_eligible": false
+            }
+          ],
+          "server_paths": [
+            {
+              "name": "tls",
+              "transport": "tls",
+              "ready": true,
+              "inner_mtu": 1476,
+              "logical_inner_mtu": 1476,
+              "srtt_us": 27860,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 14384,
+              "inner_rx_bytes": 14384,
+              "parallel_tcp_eligible": false
+            }
+          ]
+        },
+        "tripath": {
+          "max_df_inner_ipv4_bytes": 1438,
+          "best_passed": true,
+          "next_byte_failed": true,
+          "client_tun_mtu": 1438,
+          "server_tun_mtu": 1438,
+          "client_paths": [
+            {
+              "name": "tls",
+              "transport": "tls",
+              "ready": true,
+              "inner_mtu": 1476,
+              "logical_inner_mtu": 1476,
+              "srtt_us": 28305,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 0,
+              "inner_rx_bytes": 0,
+              "parallel_tcp_eligible": true
+            },
+            {
+              "name": "quic",
+              "transport": "quic",
+              "ready": true,
+              "inner_mtu": 1438,
+              "logical_inner_mtu": 1438,
+              "srtt_us": 28317,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 0,
+              "inner_rx_bytes": 0,
+              "parallel_tcp_eligible": true
+            },
+            {
+              "name": "gre",
+              "transport": "gre",
+              "ready": true,
+              "inner_mtu": 1456,
+              "logical_inner_mtu": 1462,
+              "srtt_us": 28251,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 8377,
+              "inner_rx_bytes": 8377,
+              "parallel_tcp_eligible": true
+            }
+          ],
+          "server_paths": [
+            {
+              "name": "tls",
+              "transport": "tls",
+              "ready": true,
+              "inner_mtu": 1476,
+              "logical_inner_mtu": 1476,
+              "srtt_us": 28077,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 0,
+              "inner_rx_bytes": 0,
+              "parallel_tcp_eligible": true
+            },
+            {
+              "name": "quic",
+              "transport": "quic",
+              "ready": true,
+              "inner_mtu": 1438,
+              "logical_inner_mtu": 1438,
+              "srtt_us": 28106,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 0,
+              "inner_rx_bytes": 0,
+              "parallel_tcp_eligible": true
+            },
+            {
+              "name": "gre",
+              "transport": "gre",
+              "ready": true,
+              "inner_mtu": 1456,
+              "logical_inner_mtu": 1462,
+              "srtt_us": 28044,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 8377,
+              "inner_rx_bytes": 8377,
+              "parallel_tcp_eligible": true
+            }
+          ]
+        }
+      },
+      "1280": {
+        "gre": {
+          "max_df_inner_ipv4_bytes": 1242,
+          "best_passed": true,
+          "next_byte_failed": true,
+          "client_tun_mtu": 1242,
+          "server_tun_mtu": 1242,
+          "client_paths": [
+            {
+              "name": "gre",
+              "transport": "gre",
+              "ready": true,
+              "inner_mtu": 1236,
+              "logical_inner_mtu": 1242,
+              "srtt_us": 27351,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 9731,
+              "inner_rx_bytes": 9731,
+              "parallel_tcp_eligible": false
+            }
+          ],
+          "server_paths": [
+            {
+              "name": "gre",
+              "transport": "gre",
+              "ready": true,
+              "inner_mtu": 1236,
+              "logical_inner_mtu": 1242,
+              "srtt_us": 27498,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 9731,
+              "inner_rx_bytes": 9731,
+              "parallel_tcp_eligible": false
+            }
+          ]
+        },
+        "quic": {
+          "max_df_inner_ipv4_bytes": 1218,
+          "best_passed": true,
+          "next_byte_failed": true,
+          "client_tun_mtu": 1218,
+          "server_tun_mtu": 1218,
+          "client_paths": [
+            {
+              "name": "quic",
+              "transport": "quic",
+              "ready": true,
+              "inner_mtu": 1218,
+              "logical_inner_mtu": 1218,
+              "srtt_us": 27258,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 7183,
+              "inner_rx_bytes": 7183,
+              "parallel_tcp_eligible": false
+            }
+          ],
+          "server_paths": [
+            {
+              "name": "quic",
+              "transport": "quic",
+              "ready": true,
+              "inner_mtu": 1218,
+              "logical_inner_mtu": 1218,
+              "srtt_us": 27761,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 7183,
+              "inner_rx_bytes": 7183,
+              "parallel_tcp_eligible": false
+            }
+          ]
+        },
+        "tls": {
+          "max_df_inner_ipv4_bytes": 1256,
+          "best_passed": true,
+          "next_byte_failed": true,
+          "client_tun_mtu": 1256,
+          "server_tun_mtu": 1256,
+          "client_paths": [
+            {
+              "name": "tls",
+              "transport": "tls",
+              "ready": true,
+              "inner_mtu": 1256,
+              "logical_inner_mtu": 1256,
+              "srtt_us": 27530,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 8782,
+              "inner_rx_bytes": 8782,
+              "parallel_tcp_eligible": false
+            }
+          ],
+          "server_paths": [
+            {
+              "name": "tls",
+              "transport": "tls",
+              "ready": true,
+              "inner_mtu": 1256,
+              "logical_inner_mtu": 1256,
+              "srtt_us": 27501,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 8782,
+              "inner_rx_bytes": 8782,
+              "parallel_tcp_eligible": false
+            }
+          ]
+        },
+        "tripath": {
+          "max_df_inner_ipv4_bytes": 1218,
+          "best_passed": true,
+          "next_byte_failed": true,
+          "client_tun_mtu": 1218,
+          "server_tun_mtu": 1218,
+          "client_paths": [
+            {
+              "name": "tls",
+              "transport": "tls",
+              "ready": true,
+              "inner_mtu": 1256,
+              "logical_inner_mtu": 1256,
+              "srtt_us": 27612,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 0,
+              "inner_rx_bytes": 0,
+              "parallel_tcp_eligible": true
+            },
+            {
+              "name": "quic",
+              "transport": "quic",
+              "ready": true,
+              "inner_mtu": 1218,
+              "logical_inner_mtu": 1218,
+              "srtt_us": 27640,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 0,
+              "inner_rx_bytes": 0,
+              "parallel_tcp_eligible": true
+            },
+            {
+              "name": "gre",
+              "transport": "gre",
+              "ready": true,
+              "inner_mtu": 1236,
+              "logical_inner_mtu": 1242,
+              "srtt_us": 27559,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 7183,
+              "inner_rx_bytes": 7183,
+              "parallel_tcp_eligible": true
+            }
+          ],
+          "server_paths": [
+            {
+              "name": "tls",
+              "transport": "tls",
+              "ready": true,
+              "inner_mtu": 1256,
+              "logical_inner_mtu": 1256,
+              "srtt_us": 27479,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 0,
+              "inner_rx_bytes": 0,
+              "parallel_tcp_eligible": true
+            },
+            {
+              "name": "quic",
+              "transport": "quic",
+              "ready": true,
+              "inner_mtu": 1218,
+              "logical_inner_mtu": 1218,
+              "srtt_us": 27976,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 0,
+              "inner_rx_bytes": 0,
+              "parallel_tcp_eligible": true
+            },
+            {
+              "name": "gre",
+              "transport": "gre",
+              "ready": true,
+              "inner_mtu": 1236,
+              "logical_inner_mtu": 1242,
+              "srtt_us": 27159,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 7183,
+              "inner_rx_bytes": 7183,
+              "parallel_tcp_eligible": true
+            }
+          ]
+        }
+      }
+    },
+    "throughput": {
+      "24": {
+        "gre": [
+          {
+            "streams": 1,
+            "direction": "down",
+            "mbps": 801.8,
+            "bytes": 801767424,
+            "retransmits": 1,
+            "cpu_pct_client_server": [
+              22.17,
+              27.16
+            ],
+            "cpu_ms_per_mib_client_server": [
+              2.67,
+              3.27
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 34.65,
+              "p99_ms": 44.85,
+              "max_ms": 44.91,
+              "missed_40ms": 29,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-up": {
+                "packets": 78255,
+                "bytes": 7625371
+              },
+              "gre-down": {
+                "packets": 629290,
+                "bytes": 943324382
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1462,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 31201,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 4060789,
+                    "inner_rx_bytes": 918058423,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 78069,
+                  "compact_probe_acks_accepted": 104,
+                  "compact_probe_acks_sent": 105,
+                  "compact_received": 628654,
+                  "gateway_syn_mss_clamped": 2,
+                  "gre_batch_calls": 9960,
+                  "gre_batched_datagrams": 51427,
+                  "gre_receive_calls": 127035,
+                  "gre_received_datagrams": 629313,
+                  "inner_bytes_received": 918058423,
+                  "inner_bytes_sent": 4060789,
+                  "probe_replies": 104,
+                  "six_acks_accepted": 104,
+                  "six_acks_sent": 105,
+                  "six_received": 628654,
+                  "tun_injected": 628263,
+                  "tun_packets": 78069,
+                  "udp_multi_receive_calls": 80080
+                }
+              },
+              "server": {
+                "tun_mtu": 1462,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 32400,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 871239174,
+                    "inner_rx_bytes": 3866408,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 596226,
+                  "compact_probe_acks_accepted": 100,
+                  "compact_probe_acks_sent": 100,
+                  "compact_sent": 596565,
+                  "gateway_syn_mss_clamped": 2,
+                  "gre_batch_calls": 74930,
+                  "gre_batched_datagrams": 596485,
+                  "gre_receive_calls": 14030,
+                  "gre_received_datagrams": 74547,
+                  "inner_bytes_received": 3866408,
+                  "inner_bytes_sent": 871239174,
+                  "probe_replies": 100,
+                  "six_acks_accepted": 100,
+                  "six_acks_sent": 100,
+                  "six_sent": 596565,
+                  "tun_injected": 74344,
+                  "tun_packets": 596226,
+                  "udp_multi_receive_calls": 11069
+                }
+              }
+            }
+          },
+          {
+            "streams": 1,
+            "direction": "up",
+            "mbps": 808.07,
+            "bytes": 812515328,
+            "retransmits": 25,
+            "cpu_pct_client_server": [
+              25.09,
+              25.19
+            ],
+            "cpu_ms_per_mib_client_server": [
+              2.98,
+              2.99
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 33.97,
+              "p99_ms": 43.93,
+              "max_ms": 44.53,
+              "missed_40ms": 23,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-up": {
+                "packets": 612132,
+                "bytes": 917572032
+              },
+              "gre-down": {
+                "packets": 90960,
+                "bytes": 8849155
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1462,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 31422,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 881180191,
+                    "inner_rx_bytes": 922680719,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 678340,
+                  "compact_probe_acks_accepted": 194,
+                  "compact_probe_acks_sent": 194,
+                  "compact_received": 628655,
+                  "compact_sent": 601036,
+                  "gateway_syn_mss_clamped": 4,
+                  "gre_batch_calls": 85547,
+                  "gre_batched_datagrams": 652203,
+                  "gre_receive_calls": 144422,
+                  "gre_received_datagrams": 718245,
+                  "inner_bytes_received": 922680719,
+                  "inner_bytes_sent": 881180191,
+                  "probe_replies": 194,
+                  "six_acks_accepted": 194,
+                  "six_acks_sent": 194,
+                  "six_received": 628655,
+                  "six_sent": 601036,
+                  "tun_injected": 717016,
+                  "tun_packets": 678340,
+                  "udp_multi_receive_calls": 93900
+                }
+              },
+              "server": {
+                "tun_mtu": 1462,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 31028,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 922704471,
+                    "inner_rx_bytes": 882335171,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 717473,
+                  "compact_probe_acks_accepted": 194,
+                  "compact_probe_acks_sent": 194,
+                  "compact_received": 601831,
+                  "compact_sent": 628655,
+                  "gateway_syn_mss_clamped": 4,
+                  "gre_batch_calls": 90849,
+                  "gre_batched_datagrams": 682984,
+                  "gre_receive_calls": 157405,
+                  "gre_received_datagrams": 680726,
+                  "inner_bytes_received": 882335171,
+                  "inner_bytes_sent": 922704471,
+                  "probe_replies": 194,
+                  "six_acks_accepted": 194,
+                  "six_acks_sent": 194,
+                  "six_received": 601831,
+                  "six_sent": 628655,
+                  "tun_injected": 679130,
+                  "tun_packets": 717473,
+                  "udp_multi_receive_calls": 93060
+                }
+              }
+            }
+          },
+          {
+            "streams": 4,
+            "direction": "down",
+            "mbps": 642.59,
+            "bytes": 642777088,
+            "retransmits": 7244,
+            "cpu_pct_client_server": [
+              18.75,
+              21.44
+            ],
+            "cpu_ms_per_mib_client_server": [
+              3.07,
+              3.51
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 142,
+              "loss_pct": 11.25,
+              "p50_ms": 72.82,
+              "p99_ms": 99.97,
+              "max_ms": 106.23,
+              "missed_40ms": 130,
+              "missed_80ms": 59,
+              "missed_100ms": 19
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-up": {
+                "packets": 65803,
+                "bytes": 6475502
+              },
+              "gre-down": {
+                "packets": 529186,
+                "bytes": 793235472
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1462,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 47333,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 899918834,
+                    "inner_rx_bytes": 1694359916,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 754413,
+                  "compact_probe_acks_accepted": 293,
+                  "compact_probe_acks_sent": 294,
+                  "compact_received": 1157302,
+                  "compact_sent": 611507,
+                  "gateway_syn_mss_clamped": 9,
+                  "gre_batch_calls": 96647,
+                  "gre_batched_datagrams": 708351,
+                  "gre_receive_calls": 252283,
+                  "gre_received_datagrams": 1249464,
+                  "inner_bytes_received": 1694359916,
+                  "inner_bytes_sent": 899918834,
+                  "no_route": 4605,
+                  "probe_replies": 293,
+                  "six_acks_accepted": 293,
+                  "six_acks_sent": 294,
+                  "six_received": 1157301,
+                  "six_sent": 611507,
+                  "tun_injected": 1247066,
+                  "tun_packets": 759018,
+                  "udp_multi_receive_calls": 162949
+                }
+              },
+              "server": {
+                "tun_mtu": 1462,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 46426,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1694359916,
+                    "inner_rx_bytes": 899918834,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 1247066,
+                  "compact_probe_acks_accepted": 294,
+                  "compact_probe_acks_sent": 294,
+                  "compact_received": 611507,
+                  "compact_sent": 1157302,
+                  "gateway_syn_mss_clamped": 9,
+                  "gre_batch_calls": 157589,
+                  "gre_batched_datagrams": 1212131,
+                  "gre_receive_calls": 172122,
+                  "gre_received_datagrams": 756219,
+                  "inner_bytes_received": 899918834,
+                  "inner_bytes_sent": 1694359916,
+                  "no_route": 7237,
+                  "probe_replies": 294,
+                  "six_acks_accepted": 294,
+                  "six_acks_sent": 294,
+                  "six_received": 611507,
+                  "six_sent": 1157301,
+                  "tun_injected": 754413,
+                  "tun_packets": 1254303,
+                  "udp_multi_receive_calls": 104289
+                }
+              }
+            }
+          },
+          {
+            "streams": 4,
+            "direction": "up",
+            "mbps": 716.19,
+            "bytes": 722731008,
+            "retransmits": 12829,
+            "cpu_pct_client_server": [
+              26.52,
+              20.53
+            ],
+            "cpu_ms_per_mib_client_server": [
+              3.86,
+              2.99
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 154,
+              "loss_pct": 3.75,
+              "p50_ms": 74.24,
+              "p99_ms": 90.96,
+              "max_ms": 102.09,
+              "missed_40ms": 133,
+              "missed_80ms": 33,
+              "missed_100ms": 7
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-up": {
+                "packets": 577349,
+                "bytes": 865447625
+              },
+              "gre-down": {
+                "packets": 76541,
+                "bytes": 7533178
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1462,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 47587,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1741585464,
+                    "inner_rx_bytes": 1698393173,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 1330397,
+                  "compact_probe_acks_accepted": 393,
+                  "compact_probe_acks_sent": 393,
+                  "compact_received": 1157302,
+                  "compact_sent": 1188279,
+                  "gateway_syn_mss_clamped": 14,
+                  "gre_batch_calls": 169339,
+                  "gre_batched_datagrams": 1284435,
+                  "gre_receive_calls": 265639,
+                  "gre_received_datagrams": 1326006,
+                  "inner_bytes_received": 1698393173,
+                  "inner_bytes_sent": 1741585464,
+                  "no_route": 17439,
+                  "probe_replies": 393,
+                  "six_acks_accepted": 393,
+                  "six_acks_sent": 393,
+                  "six_received": 1157301,
+                  "six_sent": 1188279,
+                  "tun_injected": 1323409,
+                  "tun_packets": 1347836,
+                  "udp_multi_receive_calls": 174462
+                }
+              },
+              "server": {
+                "tun_mtu": 1462,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 59808,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1698393173,
+                    "inner_rx_bytes": 1741585464,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 1323409,
+                  "compact_probe_acks_accepted": 389,
+                  "compact_probe_acks_sent": 389,
+                  "compact_received": 1188279,
+                  "compact_sent": 1157302,
+                  "gateway_syn_mss_clamped": 14,
+                  "gre_batch_calls": 168964,
+                  "gre_batched_datagrams": 1264962,
+                  "gre_receive_calls": 288452,
+                  "gre_received_datagrams": 1333560,
+                  "inner_bytes_received": 1741585464,
+                  "inner_bytes_sent": 1698393173,
+                  "no_route": 7237,
+                  "probe_replies": 389,
+                  "six_acks_accepted": 389,
+                  "six_acks_sent": 389,
+                  "six_received": 1188279,
+                  "six_sent": 1157301,
+                  "tun_injected": 1330397,
+                  "tun_packets": 1330646,
+                  "udp_multi_receive_calls": 178420
+                }
+              }
+            }
+          }
+        ],
+        "quic": [
+          {
+            "streams": 1,
+            "direction": "down",
+            "mbps": 79.95,
+            "bytes": 79953920,
+            "retransmits": 0,
+            "cpu_pct_client_server": [
+              6.2,
+              6.2
+            ],
+            "cpu_ms_per_mib_client_server": [
+              7.48,
+              7.48
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 27.64,
+              "p99_ms": 31.98,
+              "max_ms": 48.07,
+              "missed_40ms": 1,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-up": {
+                "packets": 5688,
+                "bytes": 833484
+              },
+              "quic-down": {
+                "packets": 60381,
+                "bytes": 88715638
+              },
+              "gre-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-down": {
+                "packets": 0,
+                "bytes": 0
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 27266,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 355901,
+                    "inner_rx_bytes": 85241246,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 6858,
+                  "gateway_syn_mss_clamped": 2,
+                  "inner_bytes_received": 85241246,
+                  "inner_bytes_sent": 355901,
+                  "no_route": 76,
+                  "probe_replies": 105,
+                  "tun_injected": 59442,
+                  "tun_packets": 6934,
+                  "udp_receive_calls": 3072,
+                  "udp_received_datagrams": 59655
+                }
+              },
+              "server": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 26840,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 85344835,
+                    "inner_rx_bytes": 355953,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 59515,
+                  "gateway_syn_mss_clamped": 2,
+                  "inner_bytes_received": 355953,
+                  "inner_bytes_sent": 85344835,
+                  "no_route": 21,
+                  "probe_replies": 105,
+                  "tun_injected": 6859,
+                  "tun_packets": 59536,
+                  "udp_receive_calls": 1289,
+                  "udp_received_datagrams": 7072
+                }
+              }
+            }
+          },
+          {
+            "streams": 1,
+            "direction": "up",
+            "mbps": 641.51,
+            "bytes": 643825664,
+            "retransmits": 1063,
+            "cpu_pct_client_server": [
+              26.2,
+              37.18
+            ],
+            "cpu_ms_per_mib_client_server": [
+              3.93,
+              5.57
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 28.41,
+              "p99_ms": 35.29,
+              "max_ms": 36.99,
+              "missed_40ms": 0,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-up": {
+                "packets": 489557,
+                "bytes": 716840738
+              },
+              "quic-down": {
+                "packets": 95320,
+                "bytes": 10455255
+              },
+              "gre-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-down": {
+                "packets": 0,
+                "bytes": 0
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 28275,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 677648966,
+                    "inner_rx_bytes": 89306991,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 478141,
+                  "gateway_syn_mss_clamped": 4,
+                  "inner_bytes_received": 89306991,
+                  "inner_bytes_sent": 677648966,
+                  "no_route": 76,
+                  "probe_replies": 194,
+                  "socket_drops": 1063,
+                  "tun_injected": 128128,
+                  "tun_packets": 479280,
+                  "udp_receive_calls": 15451,
+                  "udp_received_datagrams": 128519
+                }
+              },
+              "server": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 27987,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 89305899,
+                    "inner_rx_bytes": 675057650,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 128107,
+                  "gateway_syn_mss_clamped": 4,
+                  "inner_bytes_received": 675057650,
+                  "inner_bytes_sent": 89305899,
+                  "no_route": 21,
+                  "probe_replies": 194,
+                  "tun_injected": 476338,
+                  "tun_packets": 128128,
+                  "udp_receive_calls": 87102,
+                  "udp_received_datagrams": 476729
+                }
+              }
+            }
+          },
+          {
+            "streams": 4,
+            "direction": "down",
+            "mbps": 806.59,
+            "bytes": 806617088,
+            "retransmits": 3510,
+            "cpu_pct_client_server": [
+              34.17,
+              25.0
+            ],
+            "cpu_ms_per_mib_client_server": [
+              4.46,
+              3.26
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 157,
+              "loss_pct": 1.88,
+              "p50_ms": 69.78,
+              "p99_ms": 90.71,
+              "max_ms": 93.82,
+              "missed_40ms": 147,
+              "missed_80ms": 10,
+              "missed_100ms": 3
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-up": {
+                "packets": 107855,
+                "bytes": 12330560
+              },
+              "quic-down": {
+                "packets": 630352,
+                "bytes": 919961294
+              },
+              "gre-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-down": {
+                "packets": 0,
+                "bytes": 0
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 45796,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 695571500,
+                    "inner_rx_bytes": 974882015,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 583562,
+                  "gateway_syn_mss_clamped": 9,
+                  "inner_bytes_received": 974882015,
+                  "inner_bytes_sent": 695571500,
+                  "no_route": 826,
+                  "probe_replies": 293,
+                  "socket_drops": 1063,
+                  "tun_injected": 745786,
+                  "tun_packets": 585451,
+                  "udp_receive_calls": 120860,
+                  "udp_received_datagrams": 746375
+                }
+              },
+              "server": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 43474,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 975014311,
+                    "inner_rx_bytes": 695571500,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 745878,
+                  "gateway_syn_mss_clamped": 9,
+                  "inner_bytes_received": 695571500,
+                  "inner_bytes_sent": 975014311,
+                  "no_route": 1988,
+                  "probe_replies": 294,
+                  "socket_drops": 1549,
+                  "tun_injected": 583562,
+                  "tun_packets": 749415,
+                  "udp_receive_calls": 109789,
+                  "udp_received_datagrams": 584153
+                }
+              }
+            }
+          },
+          {
+            "streams": 4,
+            "direction": "up",
+            "mbps": 819.52,
+            "bytes": 823787520,
+            "retransmits": 310,
+            "cpu_pct_client_server": [
+              26.99,
+              38.93
+            ],
+            "cpu_ms_per_mib_client_server": [
+              3.19,
+              4.61
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 35.35,
+              "p99_ms": 53.13,
+              "max_ms": 53.52,
+              "missed_40ms": 16,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-up": {
+                "packets": 671468,
+                "bytes": 979296751
+              },
+              "quic-down": {
+                "packets": 119223,
+                "bytes": 13466089
+              },
+              "gre-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-down": {
+                "packets": 0,
+                "bytes": 0
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 37664,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1590069372,
+                    "inner_rx_bytes": 980007315,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 1205784,
+                  "gateway_syn_mss_clamped": 14,
+                  "inner_bytes_received": 980007315,
+                  "inner_bytes_sent": 1590069372,
+                  "no_route": 826,
+                  "probe_replies": 382,
+                  "socket_drops": 1449,
+                  "tun_injected": 844203,
+                  "tun_packets": 1208059,
+                  "udp_receive_calls": 141691,
+                  "udp_received_datagrams": 844971
+                }
+              },
+              "server": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 37065,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 980150635,
+                    "inner_rx_bytes": 1589074276,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 844507,
+                  "gateway_syn_mss_clamped": 14,
+                  "inner_bytes_received": 1589074276,
+                  "inner_bytes_sent": 980150635,
+                  "no_route": 1988,
+                  "probe_replies": 383,
+                  "socket_drops": 1549,
+                  "tun_injected": 1205092,
+                  "tun_packets": 848044,
+                  "udp_receive_calls": 222911,
+                  "udp_received_datagrams": 1205861
+                }
+              }
+            }
+          }
+        ],
+        "tls": [
+          {
+            "streams": 1,
+            "direction": "down",
+            "mbps": 632.83,
+            "bytes": 632815616,
+            "retransmits": 758,
+            "cpu_pct_client_server": [
+              30.11,
+              32.61
+            ],
+            "cpu_ms_per_mib_client_server": [
+              4.59,
+              4.97
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 30.1,
+              "p99_ms": 39.65,
+              "max_ms": 43.43,
+              "missed_40ms": 1,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 77007,
+                "bytes": 7120427
+              },
+              "tls-down": {
+                "packets": 534222,
+                "bytes": 746281041
+              },
+              "quic-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-down": {
+                "packets": 0,
+                "bytes": 0
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1476,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 28500,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 2402464,
+                    "inner_rx_bytes": 707466408,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 46151,
+                  "gateway_syn_mss_clamped": 2,
+                  "inner_bytes_received": 707466408,
+                  "inner_bytes_sent": 2402464,
+                  "probe_replies": 105,
+                  "tun_injected": 479505,
+                  "tun_packets": 46151,
+                  "udp_receive_calls": 37236,
+                  "udp_received_datagrams": 479718
+                }
+              },
+              "server": {
+                "tun_mtu": 1476,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 28835,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 708690012,
+                    "inner_rx_bytes": 2399760,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 480334,
+                  "gateway_syn_mss_clamped": 2,
+                  "inner_bytes_received": 2399760,
+                  "inner_bytes_sent": 708690012,
+                  "probe_replies": 104,
+                  "socket_drops": 758,
+                  "tun_injected": 46099,
+                  "tun_packets": 481092,
+                  "udp_receive_calls": 6492,
+                  "udp_received_datagrams": 46311
+                }
+              }
+            }
+          },
+          {
+            "streams": 1,
+            "direction": "up",
+            "mbps": 166.86,
+            "bytes": 168296448,
+            "retransmits": 274,
+            "cpu_pct_client_server": [
+              6.86,
+              7.16
+            ],
+            "cpu_ms_per_mib_client_server": [
+              4.3,
+              4.49
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 154,
+              "loss_pct": 3.75,
+              "p50_ms": 72.15,
+              "p99_ms": 99.03,
+              "max_ms": 102.2,
+              "missed_40ms": 153,
+              "missed_80ms": 35,
+              "missed_100ms": 7
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 136143,
+                "bytes": 198695520
+              },
+              "tls-down": {
+                "packets": 12987,
+                "bytes": 1574050
+              },
+              "quic-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-down": {
+                "packets": 0,
+                "bytes": 0
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1476,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 43666,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 193386544,
+                    "inner_rx_bytes": 717026409,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 176182,
+                  "gateway_syn_mss_clamped": 4,
+                  "inner_bytes_received": 717026409,
+                  "inner_bytes_sent": 193386544,
+                  "no_route": 12,
+                  "probe_replies": 204,
+                  "socket_drops": 264,
+                  "tun_injected": 497824,
+                  "tun_packets": 176458,
+                  "udp_receive_calls": 39302,
+                  "udp_received_datagrams": 498234
+                }
+              },
+              "server": {
+                "tun_mtu": 1476,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 40995,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 717026409,
+                    "inner_rx_bytes": 193386544,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 497824,
+                  "gateway_syn_mss_clamped": 4,
+                  "inner_bytes_received": 193386544,
+                  "inner_bytes_sent": 717026409,
+                  "no_route": 196,
+                  "probe_replies": 204,
+                  "socket_drops": 758,
+                  "tun_injected": 176182,
+                  "tun_packets": 498778,
+                  "udp_receive_calls": 12705,
+                  "udp_received_datagrams": 176594
+                }
+              }
+            }
+          },
+          {
+            "streams": 4,
+            "direction": "down",
+            "mbps": 824.55,
+            "bytes": 824705024,
+            "retransmits": 962,
+            "cpu_pct_client_server": [
+              30.48,
+              34.34
+            ],
+            "cpu_ms_per_mib_client_server": [
+              3.61,
+              4.07
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 42.27,
+              "p99_ms": 57.33,
+              "max_ms": 58.8,
+              "missed_40ms": 117,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 97754,
+                "bytes": 8911424
+              },
+              "tls-down": {
+                "packets": 708006,
+                "bytes": 995913555
+              },
+              "quic-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-down": {
+                "packets": 0,
+                "bytes": 0
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1476,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 39112,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 196253515,
+                    "inner_rx_bytes": 1631094929,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 231159,
+                  "gateway_syn_mss_clamped": 9,
+                  "inner_bytes_received": 1631094929,
+                  "inner_bytes_sent": 196253515,
+                  "no_route": 12,
+                  "probe_replies": 293,
+                  "socket_drops": 264,
+                  "tun_injected": 1117290,
+                  "tun_packets": 231435,
+                  "udp_receive_calls": 80159,
+                  "udp_received_datagrams": 1117878
+                }
+              },
+              "server": {
+                "tun_mtu": 1476,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 40005,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1645806341,
+                    "inner_rx_bytes": 196286823,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 1127260,
+                  "gateway_syn_mss_clamped": 9,
+                  "inner_bytes_received": 196286823,
+                  "inner_bytes_sent": 1645806341,
+                  "no_route": 196,
+                  "probe_replies": 293,
+                  "socket_drops": 1976,
+                  "tun_injected": 231800,
+                  "tun_packets": 1129432,
+                  "udp_receive_calls": 19318,
+                  "udp_received_datagrams": 232390
+                }
+              }
+            }
+          },
+          {
+            "streams": 4,
+            "direction": "up",
+            "mbps": 826.42,
+            "bytes": 830996480,
+            "retransmits": 124,
+            "cpu_pct_client_server": [
+              33.57,
+              29.5
+            ],
+            "cpu_ms_per_mib_client_server": [
+              3.95,
+              3.47
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 48.23,
+              "p99_ms": 55.03,
+              "max_ms": 56.25,
+              "missed_40ms": 150,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 693344,
+                "bytes": 986948094
+              },
+              "tls-down": {
+                "packets": 105267,
+                "bytes": 9540338
+              },
+              "quic-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-down": {
+                "packets": 0,
+                "bytes": 0
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1476,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 47520,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1130874172,
+                    "inner_rx_bytes": 1676418712,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 866612,
+                  "gateway_syn_mss_clamped": 14,
+                  "inner_bytes_received": 1676418712,
+                  "inner_bytes_sent": 1130874172,
+                  "no_route": 12,
+                  "probe_replies": 387,
+                  "socket_drops": 409,
+                  "tun_injected": 1203550,
+                  "tun_packets": 867033,
+                  "udp_receive_calls": 88956,
+                  "udp_received_datagrams": 1204327
+                }
+              },
+              "server": {
+                "tun_mtu": 1476,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 47073,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1676448924,
+                    "inner_rx_bytes": 1135685932,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 1204131,
+                  "gateway_syn_mss_clamped": 14,
+                  "inner_bytes_received": 1135685932,
+                  "inner_bytes_sent": 1676448924,
+                  "no_route": 196,
+                  "probe_replies": 387,
+                  "socket_drops": 1976,
+                  "tun_injected": 869872,
+                  "tun_packets": 1206303,
+                  "udp_receive_calls": 58724,
+                  "udp_received_datagrams": 870650
+                }
+              }
+            }
+          }
+        ],
+        "tripath": [
+          {
+            "streams": 1,
+            "direction": "down",
+            "mbps": 803.47,
+            "bytes": 803602432,
+            "retransmits": 2,
+            "cpu_pct_client_server": [
+              26.3,
+              25.87
+            ],
+            "cpu_ms_per_mib_client_server": [
+              3.16,
+              3.11
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 33.89,
+              "p99_ms": 45.78,
+              "max_ms": 46.09,
+              "missed_40ms": 23,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 1421,
+                "bytes": 239559
+              },
+              "tls-down": {
+                "packets": 1377,
+                "bytes": 237161
+              },
+              "quic-up": {
+                "packets": 1345,
+                "bytes": 212849
+              },
+              "quic-down": {
+                "packets": 1310,
+                "bytes": 211679
+              },
+              "gre-up": {
+                "packets": 98934,
+                "bytes": 9640555
+              },
+              "gre-down": {
+                "packets": 642480,
+                "bytes": 950309700
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 2,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 30928,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 655,
+                    "inner_rx_bytes": 376,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 31058,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 0,
+                    "inner_rx_bytes": 0,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 30880,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 5133849,
+                    "inner_rx_bytes": 914231606,
+                    "parallel_tcp_eligible": true
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 97597,
+                  "compact_probe_acks_accepted": 105,
+                  "compact_probe_acks_sent": 106,
+                  "gateway_syn_mss_clamped": 2,
+                  "gre_batch_calls": 14030,
+                  "gre_batched_datagrams": 62639,
+                  "gre_receive_calls": 146543,
+                  "gre_received_datagrams": 638580,
+                  "health_outer_bytes_sent": 157867,
+                  "health_queries_sent": 1302,
+                  "health_replies_matched": 1296,
+                  "health_replies_sent": 1293,
+                  "inner_bytes_received": 914231982,
+                  "inner_bytes_sent": 5134504,
+                  "probe_replies": 314,
+                  "six_acks_accepted": 105,
+                  "six_acks_sent": 106,
+                  "socket_drops": 1,
+                  "tun_injected": 636096,
+                  "tun_packets": 97597,
+                  "udp_multi_receive_calls": 91627,
+                  "udp_receive_calls": 1557,
+                  "udp_received_datagrams": 2151
+                }
+              },
+              "server": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 2,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 30339,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 376,
+                    "inner_rx_bytes": 655,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 29290,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 0,
+                    "inner_rx_bytes": 0,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 29507,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 916497894,
+                    "inner_rx_bytes": 5124801,
+                    "parallel_tcp_eligible": true
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 637672,
+                  "compact_probe_acks_accepted": 106,
+                  "compact_probe_acks_sent": 105,
+                  "gateway_syn_mss_clamped": 2,
+                  "gre_batch_calls": 80223,
+                  "gre_batched_datagrams": 638313,
+                  "gre_receive_calls": 18165,
+                  "gre_received_datagrams": 98491,
+                  "health_outer_bytes_sent": 157861,
+                  "health_queries_sent": 1296,
+                  "health_replies_matched": 1290,
+                  "health_replies_sent": 1299,
+                  "inner_bytes_received": 5125456,
+                  "inner_bytes_sent": 916498270,
+                  "probe_replies": 315,
+                  "six_acks_accepted": 106,
+                  "six_acks_sent": 105,
+                  "socket_drops": 3,
+                  "tun_injected": 97423,
+                  "tun_mtu_decreases": 1,
+                  "tun_packets": 637672,
+                  "udp_multi_receive_calls": 14922,
+                  "udp_receive_calls": 1854,
+                  "udp_received_datagrams": 2153
+                }
+              }
+            }
+          },
+          {
+            "streams": 1,
+            "direction": "up",
+            "mbps": 802.8,
+            "bytes": 806223872,
+            "retransmits": 1,
+            "cpu_pct_client_server": [
+              27.03,
+              24.64
+            ],
+            "cpu_ms_per_mib_client_server": [
+              3.24,
+              2.95
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 34.07,
+              "p99_ms": 45.6,
+              "max_ms": 48.7,
+              "missed_40ms": 25,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 1404,
+                "bytes": 238943
+              },
+              "tls-down": {
+                "packets": 1419,
+                "bytes": 239362
+              },
+              "quic-up": {
+                "packets": 1331,
+                "bytes": 213749
+              },
+              "quic-down": {
+                "packets": 1345,
+                "bytes": 213863
+              },
+              "gre-up": {
+                "packets": 642348,
+                "bytes": 950055228
+              },
+              "gre-down": {
+                "packets": 94117,
+                "bytes": 9176424
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 2,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 31090,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1403,
+                    "inner_rx_bytes": 1017,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 31382,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 0,
+                    "inner_rx_bytes": 0,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 30604,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 901620884,
+                    "inner_rx_bytes": 924586580,
+                    "parallel_tcp_eligible": true
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 721664,
+                  "compact_probe_acks_accepted": 195,
+                  "compact_probe_acks_sent": 196,
+                  "gateway_syn_mss_clamped": 4,
+                  "gre_batch_calls": 92524,
+                  "gre_batched_datagrams": 687155,
+                  "gre_receive_calls": 162940,
+                  "gre_received_datagrams": 733552,
+                  "health_outer_bytes_sent": 313794,
+                  "health_queries_sent": 2580,
+                  "health_replies_matched": 2574,
+                  "health_replies_sent": 2578,
+                  "inner_bytes_received": 924587597,
+                  "inner_bytes_sent": 901622287,
+                  "probe_replies": 584,
+                  "six_acks_accepted": 195,
+                  "six_acks_sent": 196,
+                  "socket_drops": 1,
+                  "tun_injected": 730028,
+                  "tun_packets": 721664,
+                  "udp_multi_receive_calls": 105715,
+                  "udp_receive_calls": 3291,
+                  "udp_received_datagrams": 4226
+                }
+              },
+              "server": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 2,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 30973,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1017,
+                    "inner_rx_bytes": 1403,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 31083,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 0,
+                    "inner_rx_bytes": 0,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 31029,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 924601712,
+                    "inner_rx_bytes": 899918094,
+                    "parallel_tcp_eligible": true
+                  }
+                ],
+                "counters": {
+                  "auth_or_replay_drops": 1,
+                  "bulk_sent": 730315,
+                  "compact_probe_acks_accepted": 196,
+                  "compact_probe_acks_sent": 195,
+                  "gateway_syn_mss_clamped": 4,
+                  "gre_batch_calls": 94425,
+                  "gre_batched_datagrams": 705299,
+                  "gre_receive_calls": 150947,
+                  "gre_received_datagrams": 723922,
+                  "health_outer_bytes_sent": 313719,
+                  "health_queries_sent": 2580,
+                  "health_replies_matched": 2577,
+                  "health_replies_sent": 2577,
+                  "inner_bytes_received": 899919497,
+                  "inner_bytes_sent": 924602729,
+                  "probe_replies": 585,
+                  "rejected_duplicate_number": 1,
+                  "six_acks_accepted": 196,
+                  "six_acks_sent": 195,
+                  "socket_drops": 3,
+                  "tun_injected": 720478,
+                  "tun_mtu_decreases": 1,
+                  "tun_packets": 730315,
+                  "udp_multi_receive_calls": 100776,
+                  "udp_receive_calls": 3358,
+                  "udp_received_datagrams": 4231
+                }
+              }
+            }
+          },
+          {
+            "streams": 4,
+            "direction": "down",
+            "mbps": 815.57,
+            "bytes": 814874624,
+            "retransmits": 0,
+            "cpu_pct_client_server": [
+              23.76,
+              32.11
+            ],
+            "cpu_ms_per_mib_client_server": [
+              2.86,
+              3.86
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 68.27,
+              "p99_ms": 76.95,
+              "max_ms": 78.1,
+              "missed_40ms": 160,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 1464,
+                "bytes": 249133
+              },
+              "tls-down": {
+                "packets": 1765,
+                "bytes": 787657
+              },
+              "quic-up": {
+                "packets": 1466,
+                "bytes": 234047
+              },
+              "quic-down": {
+                "packets": 2219,
+                "bytes": 1431892
+              },
+              "gre-up": {
+                "packets": 106972,
+                "bytes": 10470947
+              },
+              "gre-down": {
+                "packets": 796934,
+                "bytes": 950958140
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 2,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 70858,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 6358,
+                    "inner_rx_bytes": 527761,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 70300,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 11525,
+                    "inner_rx_bytes": 1169640,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 69865,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 930412693,
+                    "inner_rx_bytes": 1826796678,
+                    "parallel_tcp_eligible": true
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 843661,
+                  "compact_probe_acks_accepted": 288,
+                  "compact_probe_acks_sent": 289,
+                  "gateway_syn_mss_clamped": 9,
+                  "gre_batch_calls": 111994,
+                  "gre_batched_datagrams": 782512,
+                  "gre_receive_calls": 316464,
+                  "gre_received_datagrams": 1522925,
+                  "health_outer_bytes_sent": 478150,
+                  "health_queries_sent": 3930,
+                  "health_replies_matched": 3917,
+                  "health_replies_sent": 3930,
+                  "inner_bytes_received": 1828494079,
+                  "inner_bytes_sent": 930430576,
+                  "no_route": 1182,
+                  "probe_replies": 863,
+                  "six_acks_accepted": 288,
+                  "six_acks_sent": 289,
+                  "socket_drops": 1,
+                  "tun_injected": 1518340,
+                  "tun_mtu_decreases": 4,
+                  "tun_packets": 844843,
+                  "udp_multi_receive_calls": 213727,
+                  "udp_receive_calls": 5216,
+                  "udp_received_datagrams": 7771
+                }
+              },
+              "server": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 1,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 71237,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 527761,
+                    "inner_rx_bytes": 6358,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 71183,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1169640,
+                    "inner_rx_bytes": 11525,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 71250,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1834003358,
+                    "inner_rx_bytes": 930414305,
+                    "parallel_tcp_eligible": true
+                  }
+                ],
+                "counters": {
+                  "auth_or_replay_drops": 1,
+                  "bulk_sent": 1524640,
+                  "compact_probe_acks_accepted": 289,
+                  "compact_probe_acks_sent": 289,
+                  "gateway_syn_mss_clamped": 9,
+                  "gre_batch_calls": 194281,
+                  "gre_batched_datagrams": 1497040,
+                  "gre_receive_calls": 172490,
+                  "gre_received_datagrams": 847969,
+                  "health_outer_bytes_sent": 478765,
+                  "health_queries_sent": 3939,
+                  "health_replies_matched": 3926,
+                  "health_replies_sent": 3931,
+                  "inner_bytes_received": 930432188,
+                  "inner_bytes_sent": 1835700759,
+                  "no_route": 3,
+                  "probe_replies": 864,
+                  "rejected_duplicate_number": 1,
+                  "six_acks_accepted": 289,
+                  "six_acks_sent": 289,
+                  "socket_drops": 3,
+                  "tun_injected": 843692,
+                  "tun_mtu_decreases": 3,
+                  "tun_packets": 1524643,
+                  "udp_multi_receive_calls": 119151,
+                  "udp_receive_calls": 5211,
+                  "udp_received_datagrams": 6703
+                }
+              }
+            }
+          },
+          {
+            "streams": 4,
+            "direction": "up",
+            "mbps": 827.7,
+            "bytes": 831389696,
+            "retransmits": 282,
+            "cpu_pct_client_server": [
+              43.85,
+              37.08
+            ],
+            "cpu_ms_per_mib_client_server": [
+              5.15,
+              4.35
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 35.9,
+              "p99_ms": 44.04,
+              "max_ms": 44.89,
+              "missed_40ms": 15,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 665218,
+                "bytes": 988251133
+              },
+              "tls-down": {
+                "packets": 139808,
+                "bytes": 12145425
+              },
+              "quic-up": {
+                "packets": 1694,
+                "bytes": 877552
+              },
+              "quic-down": {
+                "packets": 1325,
+                "bytes": 220774
+              },
+              "gre-up": {
+                "packets": 1349,
+                "bytes": 210570
+              },
+              "gre-down": {
+                "packets": 1878,
+                "bytes": 977007
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 2,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 37607,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 913063011,
+                    "inner_rx_bytes": 3711708,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 36051,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 653714,
+                    "inner_rx_bytes": 1174184,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 35236,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 930443805,
+                    "inner_rx_bytes": 1839666558,
+                    "parallel_tcp_eligible": true
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 1479707,
+                  "compact_probe_acks_accepted": 378,
+                  "compact_probe_acks_sent": 379,
+                  "gateway_syn_mss_clamped": 14,
+                  "gre_batch_calls": 112068,
+                  "gre_batched_datagrams": 782940,
+                  "gre_receive_calls": 319066,
+                  "gre_received_datagrams": 1535395,
+                  "health_outer_bytes_sent": 634177,
+                  "health_queries_sent": 5202,
+                  "health_replies_matched": 5190,
+                  "health_replies_sent": 5223,
+                  "inner_bytes_received": 1844552450,
+                  "inner_bytes_sent": 1844160530,
+                  "no_route": 1182,
+                  "probe_replies": 1133,
+                  "six_acks_accepted": 378,
+                  "six_acks_sent": 379,
+                  "socket_drops": 398,
+                  "tun_injected": 1590918,
+                  "tun_mtu_decreases": 5,
+                  "tun_packets": 1481286,
+                  "udp_multi_receive_calls": 215309,
+                  "udp_receive_calls": 14153,
+                  "udp_received_datagrams": 71019
+                }
+              },
+              "server": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 2,
+                "fast_switches": 1,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 37162,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 3716128,
+                    "inner_rx_bytes": 910501933,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 35734,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1174184,
+                    "inner_rx_bytes": 653714,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 34701,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1839666598,
+                    "inner_rx_bytes": 930443805,
+                    "parallel_tcp_eligible": true
+                  }
+                ],
+                "counters": {
+                  "auth_or_replay_drops": 1,
+                  "bulk_sent": 1591004,
+                  "compact_probe_acks_accepted": 379,
+                  "compact_probe_acks_sent": 378,
+                  "gateway_syn_mss_clamped": 14,
+                  "gre_batch_calls": 194909,
+                  "gre_batched_datagrams": 1502000,
+                  "gre_receive_calls": 173560,
+                  "gre_received_datagrams": 849589,
+                  "health_outer_bytes_sent": 634201,
+                  "health_queries_sent": 5226,
+                  "health_replies_matched": 5211,
+                  "health_replies_sent": 5199,
+                  "inner_bytes_received": 1841599452,
+                  "inner_bytes_sent": 1844556910,
+                  "no_route": 3,
+                  "probe_replies": 1134,
+                  "rejected_duplicate_number": 1,
+                  "six_acks_accepted": 379,
+                  "six_acks_sent": 378,
+                  "socket_drops": 3,
+                  "tun_injected": 1477926,
+                  "tun_mtu_decreases": 4,
+                  "tun_packets": 1591007,
+                  "udp_multi_receive_calls": 119368,
+                  "udp_receive_calls": 46467,
+                  "udp_received_datagrams": 642412
+                }
+              }
+            }
+          }
+        ]
+      },
+      "40": {
+        "gre": [
+          {
+            "streams": 1,
+            "direction": "down",
+            "mbps": 533.32,
+            "bytes": 533856256,
+            "retransmits": 0,
+            "cpu_pct_client_server": [
+              15.34,
+              15.13
+            ],
+            "cpu_ms_per_mib_client_server": [
+              2.81,
+              2.77
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 46.99,
+              "p99_ms": 60.51,
+              "max_ms": 60.61,
+              "missed_40ms": 160,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-up": {
+                "packets": 53625,
+                "bytes": 5261502
+              },
+              "gre-down": {
+                "packets": 416630,
+                "bytes": 624408571
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1462,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 45256,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 2757972,
+                    "inner_rx_bytes": 599914430,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 53036,
+                  "compact_probe_acks_accepted": 104,
+                  "compact_probe_acks_sent": 104,
+                  "compact_received": 410972,
+                  "gateway_syn_mss_clamped": 2,
+                  "gre_batch_calls": 7630,
+                  "gre_batched_datagrams": 37077,
+                  "gre_receive_calls": 80888,
+                  "gre_received_datagrams": 411532,
+                  "inner_bytes_received": 599914430,
+                  "inner_bytes_sent": 2757972,
+                  "probe_replies": 104,
+                  "six_acks_accepted": 104,
+                  "six_acks_sent": 104,
+                  "six_received": 410972,
+                  "tun_injected": 410601,
+                  "tun_packets": 53036,
+                  "udp_multi_receive_calls": 53875
+                }
+              },
+              "server": {
+                "tun_mtu": 1462,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 44562,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 601148358,
+                    "inner_rx_bytes": 2747728,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 411445,
+                  "compact_probe_acks_accepted": 104,
+                  "compact_probe_acks_sent": 104,
+                  "compact_sent": 411819,
+                  "gateway_syn_mss_clamped": 2,
+                  "gre_batch_calls": 51752,
+                  "gre_batched_datagrams": 411897,
+                  "gre_receive_calls": 9202,
+                  "gre_received_datagrams": 53050,
+                  "inner_bytes_received": 2747728,
+                  "inner_bytes_sent": 601148358,
+                  "probe_replies": 104,
+                  "six_acks_accepted": 104,
+                  "six_acks_sent": 104,
+                  "six_sent": 411819,
+                  "tun_injected": 52839,
+                  "tun_packets": 411445,
+                  "udp_multi_receive_calls": 7762
+                }
+              }
+            }
+          },
+          {
+            "streams": 1,
+            "direction": "up",
+            "mbps": 395.26,
+            "bytes": 397279232,
+            "retransmits": 0,
+            "cpu_pct_client_server": [
+              9.23,
+              8.7
+            ],
+            "cpu_ms_per_mib_client_server": [
+              2.27,
+              2.14
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 45.3,
+              "p99_ms": 59.36,
+              "max_ms": 63.21,
+              "missed_40ms": 160,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-up": {
+                "packets": 283621,
+                "bytes": 424945774
+              },
+              "gre-down": {
+                "packets": 31525,
+                "bytes": 3138394
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1462,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 46054,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 393857105,
+                    "inner_rx_bytes": 608903785,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 321155,
+                  "compact_probe_acks_accepted": 193,
+                  "compact_probe_acks_sent": 194,
+                  "compact_received": 416088,
+                  "compact_sent": 267671,
+                  "gateway_syn_mss_clamped": 4,
+                  "gre_batch_calls": 41377,
+                  "gre_batched_datagrams": 305141,
+                  "gre_receive_calls": 86515,
+                  "gre_received_datagrams": 446240,
+                  "inner_bytes_received": 608903785,
+                  "inner_bytes_sent": 393857105,
+                  "probe_replies": 193,
+                  "six_acks_accepted": 193,
+                  "six_acks_sent": 194,
+                  "six_received": 416088,
+                  "six_sent": 267671,
+                  "tun_injected": 445115,
+                  "tun_packets": 321155,
+                  "udp_multi_receive_calls": 58778
+                }
+              },
+              "server": {
+                "tun_mtu": 1462,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 44530,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 608922441,
+                    "inner_rx_bytes": 395020857,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 445474,
+                  "compact_probe_acks_accepted": 194,
+                  "compact_probe_acks_sent": 194,
+                  "compact_received": 268467,
+                  "compact_sent": 416088,
+                  "gateway_syn_mss_clamped": 4,
+                  "gre_batch_calls": 56538,
+                  "gre_batched_datagrams": 440426,
+                  "gre_receive_calls": 51244,
+                  "gre_received_datagrams": 322572,
+                  "inner_bytes_received": 395020857,
+                  "inner_bytes_sent": 608922441,
+                  "probe_replies": 194,
+                  "six_acks_accepted": 194,
+                  "six_acks_sent": 194,
+                  "six_received": 268467,
+                  "six_sent": 416088,
+                  "tun_injected": 321951,
+                  "tun_packets": 445474,
+                  "udp_multi_receive_calls": 41957
+                }
+              }
+            }
+          },
+          {
+            "streams": 4,
+            "direction": "down",
+            "mbps": 777.25,
+            "bytes": 776994816,
+            "retransmits": 5690,
+            "cpu_pct_client_server": [
+              16.55,
+              19.24
+            ],
+            "cpu_ms_per_mib_client_server": [
+              2.24,
+              2.6
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 158,
+              "loss_pct": 1.25,
+              "p50_ms": 98.99,
+              "p99_ms": 120.78,
+              "max_ms": 121.65,
+              "missed_40ms": 160,
+              "missed_80ms": 138,
+              "missed_100ms": 76
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-up": {
+                "packets": 60534,
+                "bytes": 5989734
+              },
+              "gre-down": {
+                "packets": 602280,
+                "bytes": 902900134
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1462,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 87942,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 419681406,
+                    "inner_rx_bytes": 1486698761,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 396986,
+                  "compact_probe_acks_accepted": 292,
+                  "compact_probe_acks_sent": 293,
+                  "compact_received": 1017303,
+                  "compact_sent": 283147,
+                  "gateway_syn_mss_clamped": 9,
+                  "gre_batch_calls": 53022,
+                  "gre_batched_datagrams": 369587,
+                  "gre_receive_calls": 182200,
+                  "gre_received_datagrams": 1049934,
+                  "inner_bytes_received": 1486698761,
+                  "inner_bytes_sent": 419681406,
+                  "probe_replies": 292,
+                  "six_acks_accepted": 292,
+                  "six_acks_sent": 293,
+                  "six_received": 1017303,
+                  "six_sent": 283147,
+                  "tun_injected": 1047641,
+                  "tun_packets": 396986,
+                  "udp_multi_receive_calls": 135568
+                }
+              },
+              "server": {
+                "tun_mtu": 1462,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 84450,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1487466311,
+                    "inner_rx_bytes": 419681406,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 1048166,
+                  "compact_probe_acks_accepted": 293,
+                  "compact_probe_acks_sent": 293,
+                  "compact_received": 283147,
+                  "compact_sent": 1017828,
+                  "gateway_syn_mss_clamped": 9,
+                  "gre_batch_calls": 132507,
+                  "gre_batched_datagrams": 1043071,
+                  "gre_receive_calls": 63139,
+                  "gre_received_datagrams": 397805,
+                  "inner_bytes_received": 419681406,
+                  "inner_bytes_sent": 1487466311,
+                  "no_route": 5692,
+                  "probe_replies": 293,
+                  "six_acks_accepted": 293,
+                  "six_acks_sent": 293,
+                  "six_received": 283147,
+                  "six_sent": 1017828,
+                  "tun_injected": 396986,
+                  "tun_packets": 1053858,
+                  "udp_multi_receive_calls": 52696
+                }
+              }
+            }
+          },
+          {
+            "streams": 4,
+            "direction": "up",
+            "mbps": 752.42,
+            "bytes": 764805120,
+            "retransmits": 8482,
+            "cpu_pct_client_server": [
+              19.43,
+              17.04
+            ],
+            "cpu_ms_per_mib_client_server": [
+              2.67,
+              2.34
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 156,
+              "loss_pct": 2.5,
+              "p50_ms": 97.7,
+              "p99_ms": 130.12,
+              "max_ms": 134.98,
+              "missed_40ms": 160,
+              "missed_80ms": 124,
+              "missed_100ms": 73
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-up": {
+                "packets": 596376,
+                "bytes": 893999494
+              },
+              "gre-down": {
+                "packets": 64311,
+                "bytes": 6334713
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1462,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 85641,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1289641717,
+                    "inner_rx_bytes": 1490071973,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 992315,
+                  "compact_probe_acks_accepted": 392,
+                  "compact_probe_acks_sent": 392,
+                  "compact_received": 1017303,
+                  "compact_sent": 878934,
+                  "gateway_syn_mss_clamped": 14,
+                  "gre_batch_calls": 127992,
+                  "gre_batched_datagrams": 965248,
+                  "gre_receive_calls": 192642,
+                  "gre_received_datagrams": 1114246,
+                  "inner_bytes_received": 1490071973,
+                  "inner_bytes_sent": 1289641717,
+                  "no_route": 7125,
+                  "probe_replies": 392,
+                  "six_acks_accepted": 392,
+                  "six_acks_sent": 392,
+                  "six_received": 1017303,
+                  "six_sent": 878934,
+                  "tun_injected": 1111754,
+                  "tun_packets": 999440,
+                  "udp_multi_receive_calls": 144804
+                }
+              },
+              "server": {
+                "tun_mtu": 1462,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 77346,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1490839523,
+                    "inner_rx_bytes": 1287758621,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 1112279,
+                  "compact_probe_acks_accepted": 392,
+                  "compact_probe_acks_sent": 393,
+                  "compact_received": 877646,
+                  "compact_sent": 1017828,
+                  "gateway_syn_mss_clamped": 14,
+                  "gre_batch_calls": 142096,
+                  "gre_batched_datagrams": 1093645,
+                  "gre_receive_calls": 162035,
+                  "gre_received_datagrams": 992894,
+                  "inner_bytes_received": 1287758621,
+                  "inner_bytes_sent": 1490839523,
+                  "no_route": 5692,
+                  "probe_replies": 392,
+                  "six_acks_accepted": 392,
+                  "six_acks_sent": 393,
+                  "six_received": 877646,
+                  "six_sent": 1017828,
+                  "tun_injected": 991026,
+                  "tun_packets": 1117971,
+                  "udp_multi_receive_calls": 127928
+                }
+              }
+            }
+          }
+        ],
+        "quic": [
+          {
+            "streams": 1,
+            "direction": "down",
+            "mbps": 29.1,
+            "bytes": 29097984,
+            "retransmits": 0,
+            "cpu_pct_client_server": [
+              2.58,
+              2.68
+            ],
+            "cpu_ms_per_mib_client_server": [
+              8.65,
+              9.01
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 43.97,
+              "p99_ms": 47.96,
+              "max_ms": 56.25,
+              "missed_40ms": 160,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-up": {
+                "packets": 2652,
+                "bytes": 556595
+              },
+              "quic-down": {
+                "packets": 22425,
+                "bytes": 32436593
+              },
+              "gre-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-down": {
+                "packets": 0,
+                "bytes": 0
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 44103,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 273333,
+                    "inner_rx_bytes": 30692370,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 5278,
+                  "gateway_syn_mss_clamped": 2,
+                  "inner_bytes_received": 30692370,
+                  "inner_bytes_sent": 273333,
+                  "no_route": 40,
+                  "probe_replies": 104,
+                  "tun_injected": 21508,
+                  "tun_packets": 5318,
+                  "udp_receive_calls": 1338,
+                  "udp_received_datagrams": 21720
+                }
+              },
+              "server": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 43335,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 30649230,
+                    "inner_rx_bytes": 272916,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 21478,
+                  "gateway_syn_mss_clamped": 2,
+                  "inner_bytes_received": 272916,
+                  "inner_bytes_sent": 30649230,
+                  "no_route": 21,
+                  "probe_replies": 104,
+                  "tun_injected": 5270,
+                  "tun_packets": 21499,
+                  "udp_receive_calls": 828,
+                  "udp_received_datagrams": 5481
+                }
+              }
+            }
+          },
+          {
+            "streams": 1,
+            "direction": "up",
+            "mbps": 42.89,
+            "bytes": 43122688,
+            "retransmits": 6,
+            "cpu_pct_client_server": [
+              3.76,
+              3.54
+            ],
+            "cpu_ms_per_mib_client_server": [
+              8.51,
+              8.02
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 43.61,
+              "p99_ms": 49.17,
+              "max_ms": 94.33,
+              "missed_40ms": 160,
+              "missed_80ms": 1,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-up": {
+                "packets": 32618,
+                "bytes": 47513219
+              },
+              "quic-down": {
+                "packets": 3510,
+                "bytes": 613484
+              },
+              "gre-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-down": {
+                "packets": 0,
+                "bytes": 0
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 43802,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 44268023,
+                    "inner_rx_bytes": 31384009,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 36114,
+                  "gateway_syn_mss_clamped": 4,
+                  "inner_bytes_received": 31384009,
+                  "inner_bytes_sent": 44268023,
+                  "no_route": 67,
+                  "probe_replies": 193,
+                  "tun_injected": 26905,
+                  "tun_packets": 36181,
+                  "udp_receive_calls": 2421,
+                  "udp_received_datagrams": 27295
+                }
+              },
+              "server": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 43755,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 31382513,
+                    "inner_rx_bytes": 43862467,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 26876,
+                  "gateway_syn_mss_clamped": 4,
+                  "inner_bytes_received": 43862467,
+                  "inner_bytes_sent": 31382513,
+                  "no_route": 97,
+                  "probe_replies": 193,
+                  "tun_injected": 35831,
+                  "tun_packets": 26973,
+                  "udp_receive_calls": 2589,
+                  "udp_received_datagrams": 36220
+                }
+              }
+            }
+          },
+          {
+            "streams": 4,
+            "direction": "down",
+            "mbps": 716.75,
+            "bytes": 716701696,
+            "retransmits": 3068,
+            "cpu_pct_client_server": [
+              35.6,
+              28.12
+            ],
+            "cpu_ms_per_mib_client_server": [
+              4.95,
+              3.91
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 71.92,
+              "p99_ms": 90.65,
+              "max_ms": 91.31,
+              "missed_40ms": 160,
+              "missed_80ms": 42,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-up": {
+                "packets": 86374,
+                "bytes": 9704402
+              },
+              "quic-down": {
+                "packets": 540483,
+                "bytes": 794260077
+              },
+              "gre-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-down": {
+                "packets": 0,
+                "bytes": 0
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 79149,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 49698006,
+                    "inner_rx_bytes": 770455277,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 109772,
+                  "gateway_syn_mss_clamped": 9,
+                  "inner_bytes_received": 770455277,
+                  "inner_bytes_sent": 49698006,
+                  "no_route": 67,
+                  "probe_replies": 287,
+                  "tun_injected": 541299,
+                  "tun_packets": 109839,
+                  "udp_receive_calls": 80924,
+                  "udp_received_datagrams": 541876
+                }
+              },
+              "server": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 79056,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 777135325,
+                    "inner_rx_bytes": 49692290,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 545945,
+                  "gateway_syn_mss_clamped": 9,
+                  "inner_bytes_received": 49692290,
+                  "inner_bytes_sent": 777135325,
+                  "no_route": 97,
+                  "probe_replies": 287,
+                  "socket_drops": 3066,
+                  "tun_injected": 109666,
+                  "tun_packets": 549108,
+                  "udp_receive_calls": 12876,
+                  "udp_received_datagrams": 110244
+                }
+              }
+            }
+          },
+          {
+            "streams": 4,
+            "direction": "up",
+            "mbps": 767.11,
+            "bytes": 774242304,
+            "retransmits": 4978,
+            "cpu_pct_client_server": [
+              28.32,
+              35.29
+            ],
+            "cpu_ms_per_mib_client_server": [
+              3.85,
+              4.79
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 158,
+              "loss_pct": 1.25,
+              "p50_ms": 66.53,
+              "p99_ms": 117.82,
+              "max_ms": 124.0,
+              "missed_40ms": 160,
+              "missed_80ms": 44,
+              "missed_100ms": 23
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-up": {
+                "packets": 584547,
+                "bytes": 858219752
+              },
+              "quic-down": {
+                "packets": 90907,
+                "bytes": 10274610
+              },
+              "gre-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-down": {
+                "packets": 0,
+                "bytes": 0
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 60622,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 876163784,
+                    "inner_rx_bytes": 800365274,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 686193,
+                  "gateway_syn_mss_clamped": 14,
+                  "inner_bytes_received": 800365274,
+                  "inner_bytes_sent": 876163784,
+                  "no_route": 67,
+                  "probe_replies": 387,
+                  "socket_drops": 4980,
+                  "tun_injected": 635152,
+                  "tun_packets": 691240,
+                  "udp_receive_calls": 94561,
+                  "udp_received_datagrams": 635930
+                }
+              },
+              "server": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 59755,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 800365274,
+                    "inner_rx_bytes": 876163784,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 635152,
+                  "gateway_syn_mss_clamped": 14,
+                  "inner_bytes_received": 876163784,
+                  "inner_bytes_sent": 800365274,
+                  "no_route": 97,
+                  "probe_replies": 387,
+                  "socket_drops": 3066,
+                  "tun_injected": 686193,
+                  "tun_packets": 638315,
+                  "udp_receive_calls": 96700,
+                  "udp_received_datagrams": 686970
+                }
+              }
+            }
+          }
+        ],
+        "tls": [
+          {
+            "streams": 1,
+            "direction": "down",
+            "mbps": 311.36,
+            "bytes": 311296000,
+            "retransmits": 600,
+            "cpu_pct_client_server": [
+              12.35,
+              11.95
+            ],
+            "cpu_ms_per_mib_client_server": [
+              4.18,
+              4.04
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 158,
+              "loss_pct": 1.25,
+              "p50_ms": 45.82,
+              "p99_ms": 128.99,
+              "max_ms": 131.28,
+              "missed_40ms": 160,
+              "missed_80ms": 20,
+              "missed_100ms": 11
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 32084,
+                "bytes": 3438368
+              },
+              "tls-down": {
+                "packets": 240657,
+                "bytes": 346482871
+              },
+              "quic-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-down": {
+                "packets": 0,
+                "bytes": 0
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1476,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 45296,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1357541,
+                    "inner_rx_bytes": 332748972,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 25971,
+                  "gateway_syn_mss_clamped": 2,
+                  "inner_bytes_received": 332748972,
+                  "inner_bytes_sent": 1357541,
+                  "no_route": 82,
+                  "probe_replies": 110,
+                  "tun_injected": 282759,
+                  "tun_packets": 26053,
+                  "udp_receive_calls": 17622,
+                  "udp_received_datagrams": 282982
+                }
+              },
+              "server": {
+                "tun_mtu": 1476,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 44322,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 332748972,
+                    "inner_rx_bytes": 1357541,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 282759,
+                  "gateway_syn_mss_clamped": 2,
+                  "inner_bytes_received": 1357541,
+                  "inner_bytes_sent": 332748972,
+                  "no_route": 139,
+                  "oversize": 1,
+                  "pmtu_feedback_sent": 1,
+                  "probe_replies": 110,
+                  "socket_drops": 600,
+                  "tun_injected": 25971,
+                  "tun_packets": 283499,
+                  "udp_receive_calls": 2635,
+                  "udp_received_datagrams": 26194
+                }
+              }
+            }
+          },
+          {
+            "streams": 1,
+            "direction": "up",
+            "mbps": 454.39,
+            "bytes": 456916992,
+            "retransmits": 476,
+            "cpu_pct_client_server": [
+              19.74,
+              19.1
+            ],
+            "cpu_ms_per_mib_client_server": [
+              4.22,
+              4.08
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 44.65,
+              "p99_ms": 52.88,
+              "max_ms": 52.98,
+              "missed_40ms": 160,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 379192,
+                "bytes": 529224956
+              },
+              "tls-down": {
+                "packets": 46918,
+                "bytes": 4544672
+              },
+              "quic-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-down": {
+                "packets": 0,
+                "bytes": 0
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1476,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 43149,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 507264486,
+                    "inner_rx_bytes": 334349424,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 368977,
+                  "gateway_syn_mss_clamped": 4,
+                  "inner_bytes_received": 334349424,
+                  "inner_bytes_sent": 507264486,
+                  "no_route": 82,
+                  "probe_replies": 204,
+                  "socket_drops": 2225,
+                  "tun_injected": 313468,
+                  "tun_packets": 371284,
+                  "udp_receive_calls": 21484,
+                  "udp_received_datagrams": 313879
+                }
+              },
+              "server": {
+                "tun_mtu": 1476,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 43075,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 334352388,
+                    "inner_rx_bytes": 506330178,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 313525,
+                  "gateway_syn_mss_clamped": 4,
+                  "inner_bytes_received": 506330178,
+                  "inner_bytes_sent": 334352388,
+                  "no_route": 139,
+                  "oversize": 1,
+                  "pmtu_feedback_sent": 1,
+                  "probe_replies": 204,
+                  "socket_drops": 600,
+                  "tun_injected": 368344,
+                  "tun_packets": 314265,
+                  "udp_receive_calls": 25906,
+                  "udp_received_datagrams": 368755
+                }
+              }
+            }
+          },
+          {
+            "streams": 4,
+            "direction": "down",
+            "mbps": 676.79,
+            "bytes": 676593664,
+            "retransmits": 437,
+            "cpu_pct_client_server": [
+              32.04,
+              33.83
+            ],
+            "cpu_ms_per_mib_client_server": [
+              4.71,
+              4.97
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 47.63,
+              "p99_ms": 58.02,
+              "max_ms": 59.14,
+              "missed_40ms": 160,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 86370,
+                "bytes": 8626185
+              },
+              "tls-down": {
+                "packets": 528068,
+                "bytes": 762965343
+              },
+              "quic-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-down": {
+                "packets": 0,
+                "bytes": 0
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1476,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 46418,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 512618287,
+                    "inner_rx_bytes": 1062969978,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 433698,
+                  "gateway_syn_mss_clamped": 9,
+                  "inner_bytes_received": 1062969978,
+                  "inner_bytes_sent": 512618287,
+                  "no_route": 82,
+                  "probe_replies": 298,
+                  "socket_drops": 2225,
+                  "tun_injected": 933545,
+                  "tun_packets": 436005,
+                  "udp_receive_calls": 58668,
+                  "udp_received_datagrams": 934144
+                }
+              },
+              "server": {
+                "tun_mtu": 1476,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 46835,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1066889691,
+                    "inner_rx_bytes": 512624068,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 936884,
+                  "gateway_syn_mss_clamped": 9,
+                  "inner_bytes_received": 512624068,
+                  "inner_bytes_sent": 1066889691,
+                  "no_route": 139,
+                  "oversize": 1,
+                  "pmtu_feedback_sent": 1,
+                  "probe_replies": 298,
+                  "socket_drops": 1407,
+                  "tun_injected": 433769,
+                  "tun_packets": 938431,
+                  "udp_receive_calls": 33536,
+                  "udp_received_datagrams": 434368
+                }
+              }
+            }
+          },
+          {
+            "streams": 4,
+            "direction": "up",
+            "mbps": 769.15,
+            "bytes": 773718016,
+            "retransmits": 157,
+            "cpu_pct_client_server": [
+              39.26,
+              34.83
+            ],
+            "cpu_ms_per_mib_client_server": [
+              5.04,
+              4.47
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 50.64,
+              "p99_ms": 59.61,
+              "max_ms": 61.34,
+              "missed_40ms": 160,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 642402,
+                "bytes": 915195899
+              },
+              "tls-down": {
+                "packets": 111538,
+                "bytes": 10185519
+              },
+              "quic-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "quic-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "gre-down": {
+                "packets": 0,
+                "bytes": 0
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1476,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 48727,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1348334441,
+                    "inner_rx_bytes": 1070530367,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 1000362,
+                  "gateway_syn_mss_clamped": 14,
+                  "inner_bytes_received": 1070530367,
+                  "inner_bytes_sent": 1348334441,
+                  "no_route": 82,
+                  "probe_replies": 387,
+                  "socket_drops": 5568,
+                  "tun_injected": 996454,
+                  "tun_packets": 1006012,
+                  "udp_receive_calls": 67052,
+                  "udp_received_datagrams": 997231
+                }
+              },
+              "server": {
+                "tun_mtu": 1476,
+                "generation": 2,
+                "bulk_path": 0,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 47517,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1070555315,
+                    "inner_rx_bytes": 1351013381,
+                    "parallel_tcp_eligible": false
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 996934,
+                  "gateway_syn_mss_clamped": 14,
+                  "inner_bytes_received": 1351013381,
+                  "inner_bytes_sent": 1070555315,
+                  "no_route": 139,
+                  "oversize": 1,
+                  "pmtu_feedback_sent": 1,
+                  "probe_replies": 387,
+                  "socket_drops": 1407,
+                  "tun_injected": 1002177,
+                  "tun_packets": 998481,
+                  "udp_receive_calls": 73026,
+                  "udp_received_datagrams": 1002955
+                }
+              }
+            }
+          }
+        ],
+        "tripath": [
+          {
+            "streams": 1,
+            "direction": "down",
+            "mbps": 539.97,
+            "bytes": 539885568,
+            "retransmits": 0,
+            "cpu_pct_client_server": [
+              22.45,
+              22.56
+            ],
+            "cpu_ms_per_mib_client_server": [
+              4.06,
+              4.08
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 46.02,
+              "p99_ms": 56.84,
+              "max_ms": 57.4,
+              "missed_40ms": 159,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 1383,
+                "bytes": 237219
+              },
+              "tls-down": {
+                "packets": 1346,
+                "bytes": 234634
+              },
+              "quic-up": {
+                "packets": 1233,
+                "bytes": 207988
+              },
+              "quic-down": {
+                "packets": 1184,
+                "bytes": 205839
+              },
+              "gre-up": {
+                "packets": 72978,
+                "bytes": 7117707
+              },
+              "gre-down": {
+                "packets": 423468,
+                "bytes": 625794769
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 2,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 45371,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 0,
+                    "inner_rx_bytes": 0,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 45411,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 0,
+                    "inner_rx_bytes": 0,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 44918,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 3756760,
+                    "inner_rx_bytes": 601218704,
+                    "parallel_tcp_eligible": true
+                  }
+                ],
+                "counters": {
+                  "auth_or_replay_drops": 1,
+                  "bulk_sent": 71744,
+                  "compact_probe_acks_accepted": 105,
+                  "compact_probe_acks_sent": 107,
+                  "gateway_syn_mss_clamped": 2,
+                  "gre_batch_calls": 9478,
+                  "gre_batched_datagrams": 38696,
+                  "gre_receive_calls": 118392,
+                  "gre_received_datagrams": 420825,
+                  "health_outer_bytes_sent": 159025,
+                  "health_queries_sent": 1311,
+                  "health_replies_matched": 1303,
+                  "health_replies_sent": 1303,
+                  "inner_bytes_received": 601218704,
+                  "inner_bytes_sent": 3756760,
+                  "probe_replies": 314,
+                  "rejected_duplicate_number": 1,
+                  "six_acks_accepted": 105,
+                  "six_acks_sent": 107,
+                  "socket_drops": 1,
+                  "tun_injected": 418362,
+                  "tun_packets": 71744,
+                  "udp_multi_receive_calls": 62399,
+                  "udp_receive_calls": 1320,
+                  "udp_received_datagrams": 2156
+                }
+              },
+              "server": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 2,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 45595,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 0,
+                    "inner_rx_bytes": 0,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 45641,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 0,
+                    "inner_rx_bytes": 0,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 45499,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 600777238,
+                    "inner_rx_bytes": 3732216,
+                    "parallel_tcp_eligible": true
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 418055,
+                  "compact_probe_acks_accepted": 106,
+                  "compact_probe_acks_sent": 105,
+                  "gateway_syn_mss_clamped": 2,
+                  "gre_batch_calls": 52713,
+                  "gre_batched_datagrams": 418860,
+                  "gre_receive_calls": 15662,
+                  "gre_received_datagrams": 72376,
+                  "health_outer_bytes_sent": 158410,
+                  "health_queries_sent": 1302,
+                  "health_replies_matched": 1296,
+                  "health_replies_sent": 1302,
+                  "inner_bytes_received": 3732216,
+                  "inner_bytes_sent": 600777238,
+                  "probe_replies": 315,
+                  "six_acks_accepted": 106,
+                  "six_acks_sent": 105,
+                  "socket_drops": 3,
+                  "tun_injected": 71296,
+                  "tun_mtu_decreases": 1,
+                  "tun_packets": 418055,
+                  "udp_multi_receive_calls": 11380,
+                  "udp_receive_calls": 1585,
+                  "udp_received_datagrams": 2150
+                }
+              }
+            }
+          },
+          {
+            "streams": 1,
+            "direction": "up",
+            "mbps": 539.46,
+            "bytes": 543031296,
+            "retransmits": 0,
+            "cpu_pct_client_server": [
+              23.38,
+              21.13
+            ],
+            "cpu_ms_per_mib_client_server": [
+              4.21,
+              3.8
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 45.91,
+              "p99_ms": 58.84,
+              "max_ms": 60.73,
+              "missed_40ms": 160,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 1331,
+                "bytes": 234074
+              },
+              "tls-down": {
+                "packets": 1369,
+                "bytes": 236183
+              },
+              "quic-up": {
+                "packets": 1194,
+                "bytes": 207930
+              },
+              "quic-down": {
+                "packets": 1267,
+                "bytes": 210795
+              },
+              "gre-up": {
+                "packets": 425878,
+                "bytes": 629373231
+              },
+              "gre-down": {
+                "packets": 67810,
+                "bytes": 6608581
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 2,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 46794,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 0,
+                    "inner_rx_bytes": 0,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 46854,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 640,
+                    "inner_rx_bytes": 376,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 46533,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 591256101,
+                    "inner_rx_bytes": 608370695,
+                    "parallel_tcp_eligible": true
+                  }
+                ],
+                "counters": {
+                  "auth_or_replay_drops": 1,
+                  "bulk_sent": 480735,
+                  "compact_probe_acks_accepted": 194,
+                  "compact_probe_acks_sent": 196,
+                  "gateway_syn_mss_clamped": 4,
+                  "gre_batch_calls": 61012,
+                  "gre_batched_datagrams": 448426,
+                  "gre_receive_calls": 130623,
+                  "gre_received_datagrams": 488476,
+                  "health_outer_bytes_sent": 314268,
+                  "health_queries_sent": 2586,
+                  "health_replies_matched": 2579,
+                  "health_replies_sent": 2580,
+                  "inner_bytes_received": 608371071,
+                  "inner_bytes_sent": 591256741,
+                  "probe_replies": 581,
+                  "rejected_duplicate_number": 1,
+                  "six_acks_accepted": 194,
+                  "six_acks_sent": 196,
+                  "socket_drops": 1,
+                  "tun_injected": 484985,
+                  "tun_packets": 480735,
+                  "udp_multi_receive_calls": 72606,
+                  "udp_receive_calls": 2852,
+                  "udp_received_datagrams": 4222
+                }
+              },
+              "server": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 2,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 43912,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 0,
+                    "inner_rx_bytes": 0,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 43879,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 376,
+                    "inner_rx_bytes": 640,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 43807,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 608373815,
+                    "inner_rx_bytes": 588408473,
+                    "parallel_tcp_eligible": true
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 485045,
+                  "compact_probe_acks_accepted": 196,
+                  "compact_probe_acks_sent": 195,
+                  "gateway_syn_mss_clamped": 4,
+                  "gre_batch_calls": 62459,
+                  "gre_batched_datagrams": 461225,
+                  "gre_receive_calls": 118005,
+                  "gre_received_datagrams": 482192,
+                  "health_outer_bytes_sent": 314081,
+                  "health_queries_sent": 2580,
+                  "health_replies_matched": 2574,
+                  "health_replies_sent": 2583,
+                  "inner_bytes_received": 588409113,
+                  "inner_bytes_sent": 608374191,
+                  "probe_replies": 585,
+                  "six_acks_accepted": 196,
+                  "six_acks_sent": 195,
+                  "socket_drops": 3,
+                  "tun_injected": 478753,
+                  "tun_mtu_decreases": 1,
+                  "tun_packets": 485045,
+                  "udp_multi_receive_calls": 73247,
+                  "udp_receive_calls": 2831,
+                  "udp_received_datagrams": 4225
+                }
+              }
+            }
+          },
+          {
+            "streams": 4,
+            "direction": "down",
+            "mbps": 746.6,
+            "bytes": 745668608,
+            "retransmits": 9136,
+            "cpu_pct_client_server": [
+              20.34,
+              22.94
+            ],
+            "cpu_ms_per_mib_client_server": [
+              2.87,
+              3.23
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 158,
+              "loss_pct": 1.25,
+              "p50_ms": 99.95,
+              "p99_ms": 125.75,
+              "max_ms": 126.27,
+              "missed_40ms": 160,
+              "missed_80ms": 129,
+              "missed_100ms": 81
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 9509,
+                "bytes": 795228
+              },
+              "tls-down": {
+                "packets": 62137,
+                "bytes": 89754286
+              },
+              "quic-up": {
+                "packets": 1361,
+                "bytes": 226142
+              },
+              "quic-down": {
+                "packets": 1303,
+                "bytes": 224167
+              },
+              "gre-up": {
+                "packets": 84622,
+                "bytes": 8343666
+              },
+              "gre-down": {
+                "packets": 546748,
+                "bytes": 808376283
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 2,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 88452,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 89469,
+                    "inner_rx_bytes": 86083185,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 88444,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1388,
+                    "inner_rx_bytes": 1020,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 88307,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 616736890,
+                    "inner_rx_bytes": 1390197243,
+                    "parallel_tcp_eligible": true
+                  }
+                ],
+                "counters": {
+                  "auth_or_replay_drops": 5,
+                  "bulk_sent": 580536,
+                  "compact_probe_acks_accepted": 294,
+                  "compact_probe_acks_sent": 295,
+                  "gateway_syn_mss_clamped": 9,
+                  "gre_batch_calls": 76262,
+                  "gre_batched_datagrams": 523168,
+                  "gre_receive_calls": 246433,
+                  "gre_received_datagrams": 1037638,
+                  "health_outer_bytes_sent": 487706,
+                  "health_queries_sent": 4011,
+                  "health_replies_matched": 4005,
+                  "health_replies_sent": 4006,
+                  "inner_bytes_received": 1476281448,
+                  "inner_bytes_sent": 616827747,
+                  "probe_replies": 881,
+                  "rejected_duplicate_number": 5,
+                  "six_acks_accepted": 294,
+                  "six_acks_sent": 295,
+                  "socket_drops": 1,
+                  "tun_injected": 1091532,
+                  "tun_mtu_decreases": 1,
+                  "tun_packets": 580536,
+                  "udp_multi_receive_calls": 148877,
+                  "udp_receive_calls": 7017,
+                  "udp_received_datagrams": 66408
+                }
+              },
+              "server": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 2,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 94581,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 86083185,
+                    "inner_rx_bytes": 89469,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 91744,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1020,
+                    "inner_rx_bytes": 1388,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 90664,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1390740807,
+                    "inner_rx_bytes": 616736890,
+                    "parallel_tcp_eligible": true
+                  }
+                ],
+                "counters": {
+                  "bulk_sent": 1091910,
+                  "compact_probe_acks_accepted": 295,
+                  "compact_probe_acks_sent": 294,
+                  "gateway_syn_mss_clamped": 9,
+                  "gre_batch_calls": 131529,
+                  "gre_batched_datagrams": 1007420,
+                  "gre_receive_calls": 137251,
+                  "gre_received_datagrams": 583468,
+                  "health_outer_bytes_sent": 487824,
+                  "health_queries_sent": 4011,
+                  "health_replies_matched": 4004,
+                  "health_replies_sent": 4008,
+                  "inner_bytes_received": 616827747,
+                  "inner_bytes_sent": 1476825012,
+                  "no_route": 8760,
+                  "probe_replies": 882,
+                  "six_acks_accepted": 295,
+                  "six_acks_sent": 294,
+                  "socket_drops": 3,
+                  "tun_injected": 580536,
+                  "tun_mtu_decreases": 2,
+                  "tun_packets": 1100670,
+                  "udp_multi_receive_calls": 88722,
+                  "udp_receive_calls": 4838,
+                  "udp_received_datagrams": 8233
+                }
+              }
+            }
+          },
+          {
+            "streams": 4,
+            "direction": "up",
+            "mbps": 727.3,
+            "bytes": 733216768,
+            "retransmits": 294,
+            "cpu_pct_client_server": [
+              43.44,
+              37.75
+            ],
+            "cpu_ms_per_mib_client_server": [
+              5.89,
+              5.12
+            ],
+            "udp": {
+              "sent": 160,
+              "received": 160,
+              "loss_pct": 0.0,
+              "p50_ms": 54.83,
+              "p99_ms": 67.73,
+              "max_ms": 69.78,
+              "missed_40ms": 160,
+              "missed_80ms": 0,
+              "missed_100ms": 0
+            },
+            "wire": {
+              "clear-up": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "clear-down": {
+                "packets": 0,
+                "bytes": 0
+              },
+              "tls-up": {
+                "packets": 380689,
+                "bytes": 566523028
+              },
+              "tls-down": {
+                "packets": 87339,
+                "bytes": 5277479
+              },
+              "quic-up": {
+                "packets": 5183,
+                "bytes": 455350
+              },
+              "quic-down": {
+                "packets": 15100,
+                "bytes": 2968939
+              },
+              "gre-up": {
+                "packets": 178142,
+                "bytes": 262317738
+              },
+              "gre-down": {
+                "packets": 33385,
+                "bytes": 3341210
+              }
+            },
+            "stats": {
+              "client": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 2,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 64189,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 524174160,
+                    "inner_rx_bytes": 86103749,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 61070,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1388,
+                    "inner_rx_bytes": 1894244,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 60213,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 856819239,
+                    "inner_rx_bytes": 1391836831,
+                    "parallel_tcp_eligible": true
+                  }
+                ],
+                "counters": {
+                  "auth_or_replay_drops": 5,
+                  "bulk_sent": 1112149,
+                  "compact_probe_acks_accepted": 387,
+                  "compact_probe_acks_sent": 390,
+                  "gateway_syn_mss_clamped": 14,
+                  "gre_batch_calls": 99033,
+                  "gre_batched_datagrams": 693259,
+                  "gre_receive_calls": 254054,
+                  "gre_received_datagrams": 1069346,
+                  "health_outer_bytes_sent": 652442,
+                  "health_queries_sent": 5367,
+                  "health_replies_matched": 5357,
+                  "health_replies_sent": 5358,
+                  "inner_bytes_received": 1479834824,
+                  "inner_bytes_sent": 1380994787,
+                  "probe_replies": 1160,
+                  "protected_lane_tail_groups": 486,
+                  "rejected_duplicate_number": 5,
+                  "six_acks_accepted": 387,
+                  "six_acks_sent": 390,
+                  "socket_drops": 295,
+                  "tun_injected": 1158782,
+                  "tun_mtu_decreases": 1,
+                  "tun_packets": 1112443,
+                  "udp_multi_receive_calls": 154446,
+                  "udp_receive_calls": 13476,
+                  "udp_received_datagrams": 105309
+                }
+              },
+              "server": {
+                "tun_mtu": 1438,
+                "generation": 2,
+                "bulk_path": 1,
+                "fast_switches": 0,
+                "paths": [
+                  {
+                    "name": "tls",
+                    "transport": "tls",
+                    "ready": true,
+                    "inner_mtu": 1476,
+                    "logical_inner_mtu": 1476,
+                    "srtt_us": 62790,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 86103749,
+                    "inner_rx_bytes": 520100306,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "quic",
+                    "transport": "quic",
+                    "ready": true,
+                    "inner_mtu": 1438,
+                    "logical_inner_mtu": 1438,
+                    "srtt_us": 59508,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1896480,
+                    "inner_rx_bytes": 1388,
+                    "parallel_tcp_eligible": true
+                  },
+                  {
+                    "name": "gre",
+                    "transport": "gre",
+                    "ready": true,
+                    "inner_mtu": 1456,
+                    "logical_inner_mtu": 1462,
+                    "srtt_us": 58779,
+                    "probe_loss_per_mille": 0,
+                    "inner_tx_bytes": 1392382315,
+                    "inner_rx_bytes": 855336661,
+                    "parallel_tcp_eligible": true
+                  }
+                ],
+                "counters": {
+                  "auth_or_replay_drops": 51,
+                  "bulk_sent": 1159239,
+                  "compact_probe_acks_accepted": 389,
+                  "compact_probe_acks_sent": 388,
+                  "gateway_syn_mss_clamped": 14,
+                  "gre_batch_calls": 136792,
+                  "gre_batched_datagrams": 1026460,
+                  "gre_receive_calls": 178935,
+                  "gre_received_datagrams": 754719,
+                  "health_outer_bytes_sent": 651890,
+                  "health_queries_sent": 5358,
+                  "health_replies_matched": 5349,
+                  "health_replies_sent": 5358,
+                  "inner_bytes_received": 1375438355,
+                  "inner_bytes_sent": 1480382544,
+                  "no_route": 8760,
+                  "probe_replies": 1164,
+                  "rejected_duplicate_number": 51,
+                  "six_acks_accepted": 389,
+                  "six_acks_sent": 388,
+                  "socket_drops": 3,
+                  "tun_injected": 1108285,
+                  "tun_mtu_decreases": 3,
+                  "tun_packets": 1167999,
+                  "udp_multi_receive_calls": 116760,
+                  "udp_receive_calls": 25349,
+                  "udp_received_datagrams": 372052
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "rekey": {
+      "mbps": 756.58,
+      "min_1s_mbps": 179.83,
+      "interval_mbps": [
+        344.75,
+        819.29,
+        815.91,
+        469.48,
+        179.83,
+        809.88,
+        816.43,
+        814.0,
+        813.22,
+        812.69,
+        813.75,
+        816.78,
+        812.5,
+        816.39,
+        812.44,
+        815.57,
+        815.18,
+        814.46,
+        814.46,
+        814.23,
+        813.34,
+        811.89,
+        818.49,
+        816.32,
+        813.27
+      ],
+      "client_generations": [
+        2,
+        3,
+        4
+      ],
+      "server_generations": [
+        2,
+        3,
+        4
+      ],
+      "client_min_tun_mtu": 1438,
+      "client_max_tun_mtu": 1462,
+      "server_min_tun_mtu": 1438,
+      "server_max_tun_mtu": 1462,
+      "final_stats": {
+        "client": {
+          "tun_mtu": 1438,
+          "generation": 4,
+          "bulk_path": 2,
+          "fast_switches": 0,
+          "paths": [
+            {
+              "name": "tls",
+              "transport": "tls",
+              "ready": true,
+              "inner_mtu": 1476,
+              "logical_inner_mtu": 1476,
+              "srtt_us": 63665,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 11094,
+              "inner_rx_bytes": 2842070,
+              "parallel_tcp_eligible": true
+            },
+            {
+              "name": "quic",
+              "transport": "quic",
+              "ready": true,
+              "inner_mtu": 1438,
+              "logical_inner_mtu": 1438,
+              "srtt_us": 66064,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 2749,
+              "inner_rx_bytes": 395600506,
+              "parallel_tcp_eligible": true
+            },
+            {
+              "name": "gre",
+              "transport": "gre",
+              "ready": true,
+              "inner_mtu": 1456,
+              "logical_inner_mtu": 1456,
+              "srtt_us": 63281,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 18255805,
+              "inner_rx_bytes": 2048266520,
+              "parallel_tcp_eligible": true
+            }
+          ],
+          "counters": {
+            "auth_or_replay_drops": 10,
+            "bulk_sent": 345062,
+            "compact_probe_acks_accepted": 137,
+            "compact_probe_acks_sent": 261,
+            "gateway_syn_mss_clamped": 5,
+            "gre_batch_calls": 51549,
+            "gre_batched_datagrams": 200106,
+            "gre_receive_calls": 476092,
+            "gre_received_datagrams": 1793436,
+            "health_outer_bytes_sent": 432635,
+            "health_queries_sent": 3570,
+            "health_replies_matched": 3554,
+            "health_replies_sent": 3541,
+            "inner_bytes_received": 2446709096,
+            "inner_bytes_sent": 18269648,
+            "no_route": 2699,
+            "probe_replies": 781,
+            "rejected_duplicate_number": 10,
+            "six_acks_accepted": 137,
+            "six_acks_sent": 261,
+            "socket_drops": 1,
+            "tun_injected": 2134824,
+            "tun_mtu_decreases": 7,
+            "tun_packets": 347761,
+            "udp_multi_receive_calls": 263312,
+            "udp_receive_calls": 51347,
+            "udp_received_datagrams": 353808
+          }
+        },
+        "server": {
+          "tun_mtu": 1438,
+          "generation": 4,
+          "bulk_path": 2,
+          "fast_switches": 0,
+          "paths": [
+            {
+              "name": "tls",
+              "transport": "tls",
+              "ready": true,
+              "inner_mtu": 1476,
+              "logical_inner_mtu": 1476,
+              "srtt_us": 62852,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 2842070,
+              "inner_rx_bytes": 11094,
+              "parallel_tcp_eligible": true
+            },
+            {
+              "name": "quic",
+              "transport": "quic",
+              "ready": true,
+              "inner_mtu": 1438,
+              "logical_inner_mtu": 1438,
+              "srtt_us": 66466,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 396032938,
+              "inner_rx_bytes": 2749,
+              "parallel_tcp_eligible": true
+            },
+            {
+              "name": "gre",
+              "transport": "gre",
+              "ready": true,
+              "inner_mtu": 1456,
+              "logical_inner_mtu": 1456,
+              "srtt_us": 62975,
+              "probe_loss_per_mille": 0,
+              "inner_tx_bytes": 2049420524,
+              "inner_rx_bytes": 18210185,
+              "parallel_tcp_eligible": true
+            }
+          ],
+          "counters": {
+            "bulk_sent": 2136211,
+            "compact_probe_acks_accepted": 137,
+            "compact_probe_acks_sent": 137,
+            "gateway_syn_mss_clamped": 5,
+            "gre_batch_calls": 230125,
+            "gre_batched_datagrams": 1786810,
+            "gre_receive_calls": 70905,
+            "gre_received_datagrams": 346850,
+            "health_outer_bytes_sent": 432020,
+            "health_queries_sent": 3541,
+            "health_replies_matched": 3528,
+            "health_replies_sent": 3560,
+            "inner_bytes_received": 18224028,
+            "inner_bytes_sent": 2448295532,
+            "no_route": 1029,
+            "probe_replies": 776,
+            "six_acks_accepted": 137,
+            "six_acks_sent": 137,
+            "socket_drops": 6880,
+            "tun_injected": 344214,
+            "tun_mtu_decreases": 6,
+            "tun_packets": 2144112,
+            "udp_multi_receive_calls": 57345,
+            "udp_receive_calls": 5088,
+            "udp_received_datagrams": 6039
+          }
+        }
+      }
+    }
+  }
+}

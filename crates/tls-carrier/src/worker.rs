@@ -1,0 +1,762 @@
+use crate::{
+    AcceptQueue, Config, Mode, PeerRingEndpoint, PoolCoord, RingFrame, Status, Tls,
+};
+use rustls::{ClientConnection, Connection, ServerConnection};
+use socket2::Socket;
+use std::{
+    collections::VecDeque,
+    io::{self, Read, Write},
+    net::{IpAddr, Shutdown, TcpListener, TcpStream},
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::net::UnixStream,
+    },
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+const CONNECT: Duration = Duration::from_secs(3);
+const HANDSHAKE: Duration = Duration::from_secs(5);
+const STALL: Duration = Duration::from_secs(5);
+const IDLE: Duration = Duration::from_secs(90);
+// The native engine probes mapped carriers every 100 ms, with a 3 s route-
+// health window. Allow more than two windows of receive silence.
+const LISTEN_RX_IDLE: Duration = Duration::from_secs(8);
+const FIRST_RETRY: Duration = Duration::from_millis(100);
+const MAX_RETRY: Duration = Duration::from_secs(2);
+const BATCH: usize = 32;
+const TLS_FRAGMENT: usize = 16 * 1024;
+// Keep transient WAN send pressure in the bounded bridge. Persistent
+// pressure still uses the existing drop accounting and stall timeout.
+const LOCAL_READ_GRACE: Duration = Duration::from_millis(25);
+
+#[derive(Clone, Copy)]
+struct PendingWrite {
+    bytes: usize,
+    records: usize,
+    since: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    Stopped,
+    Io,
+    Auth,
+    Protocol,
+    ReceiveIdle,
+}
+type Result<T> = std::result::Result<T, End>;
+fn blocked(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn tune_wan_tcp(tcp: &TcpStream) {
+    const TCP_CONGESTION: libc::c_int = 13;
+    const TCP_NOTSENT_LOWAT: libc::c_int = 25;
+    let raw = tcp.as_raw_fd();
+    let sock = socket2::SockRef::from(tcp);
+    let _ = sock.set_recv_buffer_size(4 * 1024 * 1024);
+    let _ = sock.set_send_buffer_size(4 * 1024 * 1024);
+    let lowat: libc::c_int = 65536;
+    unsafe {
+        libc::setsockopt(
+            raw,
+            libc::IPPROTO_TCP,
+            TCP_NOTSENT_LOWAT,
+            (&lowat as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+        let bbr = b"bbr";
+        libc::setsockopt(
+            raw,
+            libc::IPPROTO_TCP,
+            TCP_CONGESTION,
+            bbr.as_ptr().cast(),
+            bbr.len() as libc::socklen_t,
+        );
+    }
+}
+
+struct Worker {
+    cfg: Config,
+    tls: Tls,
+    expected_alpns: Vec<Vec<u8>>,
+    ring: PeerRingEndpoint,
+    wake: UnixStream,
+    status: Arc<Mutex<Status>>,
+    link: Arc<AtomicU64>,
+    pool: Option<(usize, Arc<PoolCoord>, Option<Arc<AcceptQueue>>)>,
+    ring_rx: Vec<RingFrame>,
+    ring_staged: VecDeque<RingFrame>,
+}
+
+pub(super) fn accept_loop(
+    listener: TcpListener,
+    peer_ip: Option<IpAddr>,
+    wake: UnixStream,
+    queue: Arc<AcceptQueue>,
+    status: Arc<Mutex<Status>>,
+) {
+    loop {
+        let mut fds = [
+            libc::pollfd {
+                fd: wake.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 60_000) };
+        if n < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        if fds[0].revents != 0 {
+            break;
+        }
+        if fds[1].revents == 0 {
+            continue;
+        }
+        loop {
+            match listener.accept() {
+                Ok((s, a)) => {
+                    if peer_ip.is_some_and(|ip| ip != a.ip()) {
+                        status
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .rejected_peer_ip += 1;
+                        continue;
+                    }
+                    if s.set_nonblocking(true).is_ok() {
+                        queue.push(s);
+                    }
+                }
+                Err(e) if blocked(&e) => break,
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run(
+    cfg: Config,
+    tls: Tls,
+    expected_alpns: Vec<Vec<u8>>,
+    ring: PeerRingEndpoint,
+    wake: UnixStream,
+    status: Arc<Mutex<Status>>,
+    link: Arc<AtomicU64>,
+    listener: Option<TcpListener>,
+    mut initial: Option<Socket>,
+    pool: Option<(usize, Arc<PoolCoord>, Option<Arc<AcceptQueue>>)>,
+) {
+    let is_client = matches!(cfg.mode, Mode::Dial { .. });
+    let mut w = Worker {
+        ring_rx: Vec::with_capacity(64),
+        ring_staged: VecDeque::with_capacity(64),
+        cfg,
+        tls,
+        expected_alpns,
+        ring,
+        wake,
+        status,
+        link,
+        pool,
+    };
+    let mut backoff = FIRST_RETRY;
+    loop {
+        let tcp = if let Some(l) = &listener {
+            w.accept(l)
+        } else if let Some((_, _, Some(queue))) = &w.pool {
+            let q = queue.clone();
+            w.accept_pooled(&q)
+        } else {
+            w.stat(|s| s.connect_attempts += 1);
+            w.dial(initial.take())
+        };
+        let before = w.link.load(Ordering::Acquire) >> 1;
+        let reason = match tcp {
+            Ok(stream) => w.session(stream),
+            Err(e) => e,
+        };
+        let generation = w.link.load(Ordering::Acquire) >> 1;
+        w.link.store(generation << 1, Ordering::Release);
+        if let Some((idx, ref coord, _)) = w.pool {
+            coord.mark_offline(idx);
+        }
+        w.drop_staged();
+        w.stat(|s| {
+            s.online = false;
+            s.wan_local = None;
+            s.wan_peer = None;
+            s.negotiated_alpn = None;
+            match reason {
+                End::Auth => s.auth_failures += 1,
+                End::Io => s.io_disconnects += 1,
+                End::ReceiveIdle => {
+                    s.io_disconnects += 1;
+                    s.rx_idle_disconnects += 1;
+                }
+                End::Protocol => s.protocol_errors += 1,
+                End::Stopped => {}
+            }
+        });
+        if reason == End::Stopped {
+            break;
+        }
+        if is_client {
+            if before != generation {
+                backoff = FIRST_RETRY;
+            }
+            if w.delay(backoff).is_err() {
+                break;
+            }
+            backoff = (backoff * 2).min(MAX_RETRY);
+        }
+    }
+}
+impl Worker {
+    fn drop_staged(&mut self) {
+        let n = self.ring_staged.len();
+        while let Some(f) = self.ring_staged.pop_front() {
+            self.ring.recycle(f.data);
+        }
+        if n != 0 {
+            self.stat(|s| s.dropped_offline += n as u64);
+        }
+    }
+    fn stat(&self, f: impl FnOnce(&mut Status)) {
+        f(&mut self.status.lock().unwrap_or_else(|p| p.into_inner()));
+    }
+    fn poll(
+        &self,
+        net: RawFd,
+        events: i16,
+        watch_local: bool,
+        until: Instant,
+    ) -> Result<(i16, bool)> {
+        let mut fds = [
+            libc::pollfd {
+                fd: self.wake.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: if watch_local {
+                    self.ring.rx_fd().expect("eventfd ring bridge")
+                } else {
+                    -1
+                },
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: net,
+                events,
+                revents: 0,
+            },
+        ];
+        let timeout = until
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .min(i32::MAX as u128) as i32;
+        // The descriptors remain owned by the single worker for the duration
+        // of poll. libc writes only the three initialized pollfd structures.
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) };
+        if n < 0 {
+            return if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                Ok((0, false))
+            } else {
+                Err(End::Io)
+            };
+        }
+        if fds[0].revents != 0 {
+            return Err(End::Stopped);
+        }
+        if fds[1].revents & libc::POLLNVAL != 0 || fds[2].revents & libc::POLLNVAL != 0 {
+            return Err(End::Io);
+        }
+        Ok((fds[2].revents, fds[1].revents != 0))
+    }
+    fn discard(&mut self) -> bool {
+        self.drop_staged();
+        let n = self.ring.discard_except_generation(None);
+        if n != 0 {
+            self.stat(|s| s.dropped_offline += n as u64);
+        }
+        true
+    }
+    fn delay(&mut self, d: Duration) -> Result<()> {
+        let end = Instant::now() + d;
+        while Instant::now() < end {
+            let (_, local) = self.poll(-1, 0, true, end)?;
+            if local {
+                self.discard();
+            }
+        }
+        Ok(())
+    }
+    fn accept(&mut self, l: &TcpListener) -> Result<TcpStream> {
+        loop {
+            let (net, local) =
+                self.poll(l.as_raw_fd(), libc::POLLIN, true, Instant::now() + IDLE)?;
+            if local {
+                self.discard();
+            }
+            if net == 0 {
+                continue;
+            }
+            match l.accept() {
+                Ok((s, a)) => {
+                    if matches!(self.cfg.mode,Mode::Listen{peer_ip:Some(ip)} if ip!=a.ip()) {
+                        self.stat(|s| s.rejected_peer_ip += 1);
+                        continue;
+                    }
+                    s.set_nonblocking(true).map_err(|_| End::Io)?;
+                    return Ok(s);
+                }
+                Err(e) if blocked(&e) => continue,
+                Err(_) => return Err(End::Io),
+            }
+        }
+    }
+    fn accept_pooled(&mut self, queue: &AcceptQueue) -> Result<TcpStream> {
+        loop {
+            if let Some(s) = queue.pop() {
+                return Ok(s);
+            }
+            let (_net, local) = self.poll(
+                queue.wake_raw_fd(),
+                libc::POLLIN,
+                true,
+                Instant::now() + IDLE,
+            )?;
+            if local {
+                self.discard();
+            }
+        }
+    }
+    fn dial(&mut self, first: Option<Socket>) -> Result<TcpStream> {
+        let Mode::Dial { peer, .. } = self.cfg.mode else {
+            return Err(End::Io);
+        };
+        let sock = match first {
+            Some(s) => s,
+            None => self.cfg.socket().map_err(|_| End::Io)?,
+        };
+        let deadline = Instant::now() + CONNECT;
+        match sock.connect(&peer.into()) {
+            Ok(()) => {}
+            Err(e) if blocked(&e) || e.raw_os_error() == Some(libc::EINPROGRESS) => loop {
+                if Instant::now() >= deadline {
+                    return Err(End::Io);
+                }
+                let (net, local) = self.poll(sock.as_raw_fd(), libc::POLLOUT, true, deadline)?;
+                if local {
+                    self.discard();
+                }
+                if net != 0 {
+                    if sock.take_error().map_err(|_| End::Io)?.is_some() {
+                        return Err(End::Io);
+                    }
+                    break;
+                }
+            },
+            Err(_) => return Err(End::Io),
+        }
+        let tcp: TcpStream = sock.into();
+        if tcp.peer_addr().map_err(|_| End::Io)? != peer {
+            return Err(End::Io);
+        }
+        Ok(tcp)
+    }
+    fn session(&mut self, mut tcp: TcpStream) -> End {
+        if !tcp
+            .local_addr()
+            .is_ok_and(|local| local.ip() == self.cfg.bind.ip())
+        {
+            return End::Io;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(dev) = &self.cfg.interface {
+            let socket = socket2::SockRef::from(&tcp);
+            if !socket
+                .device()
+                .is_ok_and(|v| v.as_deref() == Some(dev.as_bytes()))
+            {
+                return End::Io;
+            }
+        }
+        if tcp.set_nodelay(true).is_err() {
+            return End::Io;
+        }
+        #[cfg(target_os = "linux")]
+        tune_wan_tcp(&tcp);
+        let conn = match &self.tls {
+            Tls::Client(c, name) => {
+                ClientConnection::new(c.clone(), name.clone()).map(Connection::Client)
+            }
+            Tls::Server(s) => ServerConnection::new(s.clone()).map(Connection::Server),
+        };
+        let Ok(mut conn) = conn else {
+            return End::Auth;
+        };
+        conn.set_buffer_limit(Some(4 * self.cfg.max_record + 65536));
+        let mut tx = None;
+        let result = self.drive(&mut conn, &mut tcp, &mut tx);
+        if let Some(pending) = tx {
+            self.stat(|s| s.tx_abandoned += pending.records as u64);
+        }
+        // A single nonblocking best effort. Dropping the stream also releases
+        // partial frames and rustls ciphertext, even if the peer never reads.
+        if tx.is_none() && !conn.is_handshaking() {
+            conn.send_close_notify();
+            let _ = conn.write_tls(&mut tcp);
+        }
+        let _ = tcp.shutdown(Shutdown::Both);
+        result.err().unwrap_or(End::Io)
+    }
+    fn flush(
+        &self,
+        conn: &mut Connection,
+        tcp: &mut TcpStream,
+        tx: &mut Option<PendingWrite>,
+    ) -> Result<()> {
+        for _ in 0..8 {
+            if !conn.wants_write() {
+                break;
+            }
+            match conn.write_tls(tcp) {
+                Ok(0) => return Err(End::Io),
+                Ok(_) => {}
+                Err(e) if blocked(&e) => break,
+                Err(_) => return Err(End::Io),
+            }
+        }
+        if !conn.wants_write() {
+            if let Some(pending) = tx.take() {
+                self.stat(|s| {
+                    s.tx_records += pending.records as u64;
+                    s.tx_bytes += pending.bytes as u64;
+                    s.tx_batches += 1;
+                    s.max_tx_batch = s.max_tx_batch.max(pending.records);
+                });
+            }
+        }
+        Ok(())
+    }
+    fn admit(&self, conn: &Connection) -> Result<()> {
+        if conn.protocol_version() != Some(rustls::ProtocolVersion::TLSv1_3)
+            || !conn
+                .alpn_protocol()
+                .is_some_and(|got| self.expected_alpns.iter().any(|a| a.as_slice() == got))
+        {
+            return Err(End::Auth);
+        }
+        let leaf = conn
+            .peer_certificates()
+            .and_then(|v| v.first())
+            .ok_or(End::Auth)?;
+        if self.cfg.peer_cert_sha256.is_some_and(|pin| {
+            ring::digest::digest(&ring::digest::SHA256, leaf.as_ref()).as_ref() != pin
+        }) {
+            return Err(End::Auth);
+        }
+        Ok(())
+    }
+    fn online(&self, tcp: &TcpStream, negotiated_alpn: Option<String>) -> Result<u64> {
+        let old = self.link.load(Ordering::Acquire) >> 1;
+        let local_gen = old
+            .checked_add(1)
+            .filter(|g| *g <= u64::MAX >> 1)
+            .ok_or(End::Io)?;
+        let local = tcp.local_addr().map_err(|_| End::Io)?;
+        let peer = tcp.peer_addr().map_err(|_| End::Io)?;
+        self.stat(|s| {
+            s.generation = local_gen;
+            s.online = true;
+            s.wan_local = Some(local);
+            s.wan_peer = Some(peer);
+            s.negotiated_alpn = negotiated_alpn;
+        });
+        self.link.store((local_gen << 1) | 1, Ordering::Release);
+        Ok(if let Some((idx, coord, _)) = &self.pool {
+            coord.mark_online(*idx)
+        } else {
+            local_gen
+        })
+    }
+    fn drive(
+        &mut self,
+        conn: &mut Connection,
+        tcp: &mut TcpStream,
+        tx: &mut Option<PendingWrite>,
+    ) -> Result<()> {
+        let start = Instant::now();
+        let mut last = start;
+        let mut last_rx = start;
+        let listen = matches!(self.cfg.mode, Mode::Listen { .. });
+        let mut verified = false;
+        let mut ready = [0; 2];
+        let mut ready_n = 0;
+        let mut generation = 0;
+        let mut frame = Decoder::new(self.cfg.max_record);
+        let mut batch = Vec::with_capacity(TLS_FRAGMENT.max(self.cfg.max_record + 2));
+        let (mut net, mut local_ready) = (libc::POLLOUT, false);
+        loop {
+            let now = Instant::now();
+            if generation == 0 && now.duration_since(start) >= HANDSHAKE {
+                return Err(End::Auth);
+            }
+            // Local writes can thrive on an old accepted socket even while it
+            // receives no carrier records and holds up the listener backlog.
+            if listen && generation != 0 && now.duration_since(last_rx) >= LISTEN_RX_IDLE {
+                return Err(End::ReceiveIdle);
+            }
+            if generation != 0
+                && (now.duration_since(last) >= IDLE
+                    || tx.is_some_and(|pending| now.duration_since(pending.since) >= STALL)
+                    || frame.since.is_some_and(|t| now.duration_since(t) >= STALL))
+            {
+                return Err(End::Io);
+            }
+            if net & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 && conn.wants_read() {
+                match conn.read_tls(tcp) {
+                    Ok(0) => {
+                        return Err(if generation == 0 {
+                            End::Auth
+                        } else if frame.since.is_some() {
+                            End::Protocol
+                        } else {
+                            End::Io
+                        })
+                    }
+                    Ok(_) => {
+                        conn.process_new_packets().map_err(|_| {
+                            if generation == 0 {
+                                End::Auth
+                            } else {
+                                End::Protocol
+                            }
+                        })?;
+                    }
+                    Err(e) if blocked(&e) => {}
+                    Err(_) => return Err(if generation == 0 { End::Auth } else { End::Io }),
+                }
+            }
+            if !verified && !conn.is_handshaking() {
+                self.admit(conn)?;
+                conn.writer().write_all(&[0, 0]).map_err(|_| End::Io)?;
+                verified = true;
+            }
+            if verified && ready_n < 2 {
+                match conn.reader().read(&mut ready[ready_n..]) {
+                    Ok(0) => return Err(End::Auth),
+                    Ok(n) => ready_n += n,
+                    Err(e) if blocked(&e) => {}
+                    Err(_) => return Err(End::Auth),
+                }
+                if ready_n == 2 && ready != [0, 0] {
+                    return Err(End::Protocol);
+                }
+            }
+            self.flush(conn, tcp, tx)?;
+            let mut again = false;
+            if generation == 0 && verified && ready_n == 2 && !conn.wants_write() {
+                if self.discard() {
+                    let negotiated = conn
+                        .alpn_protocol()
+                        .and_then(|a| std::str::from_utf8(a).ok())
+                        .map(str::to_owned);
+                    generation = self.online(tcp, negotiated)?;
+                    last = now;
+                    last_rx = now;
+                    local_ready = false;
+                } else {
+                    again = true;
+                }
+            }
+            if generation != 0 {
+                for i in 0..BATCH {
+                    match frame.read(conn)? {
+                        Some(n) => {
+                            let ok = self.ring.send(generation, &frame.buf[8..8 + n]).is_ok();
+                            if ok {
+                                self.stat(|s| {
+                                    s.rx_records += 1;
+                                    s.rx_bytes += n as u64;
+                                });
+                            } else {
+                                self.stat(|s| s.local_io_drops += 1);
+                            }
+                            last = now;
+                            last_rx = now;
+                        }
+                        None => break,
+                    }
+                    if i + 1 == BATCH {
+                        again = true;
+                    }
+                }
+                let has_pending_local =
+                    local_ready || !self.ring_staged.is_empty() || self.ring.rx_depth() > 0;
+                if has_pending_local && !tx.is_some_and(|p| now < p.since + LOCAL_READ_GRACE) {
+                    batch.clear();
+                    let mut records = 0;
+                    if tx.is_none() && !conn.wants_write() {
+                        if self.ring_staged.len() < BATCH {
+                            self.ring_rx.clear();
+                            let need = BATCH - self.ring_staged.len();
+                            self.ring.pop_batch(&mut self.ring_rx, need);
+                            for f in self.ring_rx.drain(..) {
+                                self.ring_staged.push_back(f);
+                            }
+                        }
+                        while let Some(front) = self.ring_staged.front() {
+                            let size = front.data.len();
+                            if !batch.is_empty() && batch.len() + size + 2 > TLS_FRAGMENT {
+                                again = true;
+                                break;
+                            }
+                            let f = self.ring_staged.pop_front().unwrap();
+                            if size == 0 || size > self.cfg.max_record {
+                                self.ring.recycle(f.data);
+                                self.stat(|s| s.dropped_oversize += 1);
+                                continue;
+                            }
+                            if f.generation != generation {
+                                self.ring.recycle(f.data);
+                                self.stat(|s| s.dropped_generation += 1);
+                                continue;
+                            }
+                            batch.extend_from_slice(&(size as u16).to_be_bytes());
+                            batch.extend_from_slice(&f.data);
+                            self.ring.recycle(f.data);
+                            records += 1;
+                        }
+                        if !self.ring_staged.is_empty() || self.ring.rx_depth() > 0 {
+                            again = true;
+                        }
+                    }
+                    if records != 0 {
+                        conn.writer().write_all(&batch).map_err(|_| End::Io)?;
+                        *tx = Some(PendingWrite {
+                            bytes: batch.len() - 2 * records,
+                            records,
+                            since: now,
+                        });
+                        last = now;
+                        self.flush(conn, tcp, tx)?;
+                    }
+                }
+            } else if local_ready {
+                self.discard();
+            }
+            let mut end = if generation == 0 {
+                start + HANDSHAKE
+            } else {
+                last + IDLE
+            };
+            if listen && generation != 0 {
+                end = end.min(last_rx + LISTEN_RX_IDLE);
+            }
+            if let Some(pending) = tx {
+                end = end.min(pending.since + STALL);
+            }
+            if let Some(t) = frame.since {
+                end = end.min(t + STALL);
+            }
+            if again {
+                end = Instant::now();
+            }
+            let mask = if conn.wants_read() { libc::POLLIN } else { 0 }
+                | if conn.wants_write() { libc::POLLOUT } else { 0 };
+            let watch_bridge = tx.is_none() && !conn.wants_write() && self.ring_staged.is_empty();
+            if let Some(deadline) = tx
+                .as_ref()
+                .map(|p| p.since + LOCAL_READ_GRACE)
+                .filter(|deadline| *deadline > Instant::now())
+            {
+                end = end.min(deadline);
+            }
+            (net, local_ready) = self.poll(tcp.as_raw_fd(), mask, watch_bridge, end)?;
+        }
+    }
+}
+
+struct Decoder {
+    head: [u8; 2],
+    head_n: usize,
+    body_n: usize,
+    expected: usize,
+    buf: Vec<u8>,
+    since: Option<Instant>,
+}
+impl Decoder {
+    fn new(limit: usize) -> Self {
+        Self {
+            head: [0; 2],
+            head_n: 0,
+            body_n: 0,
+            expected: 0,
+            buf: vec![0; limit + 8],
+            since: None,
+        }
+    }
+    fn read(&mut self, c: &mut Connection) -> Result<Option<usize>> {
+        while self.head_n < 2 {
+            match c.reader().read(&mut self.head[self.head_n..]) {
+                Ok(0) => {
+                    return Err(if self.head_n == 0 {
+                        End::Io
+                    } else {
+                        End::Protocol
+                    })
+                }
+                Ok(n) => {
+                    self.since.get_or_insert_with(Instant::now);
+                    self.head_n += n;
+                }
+                Err(e) if blocked(&e) => return Ok(None),
+                Err(_) => return Err(End::Protocol),
+            }
+        }
+        if self.expected == 0 {
+            self.expected = usize::from(u16::from_be_bytes(self.head));
+            if self.expected == 0 || self.expected > self.buf.len() - 8 {
+                return Err(End::Protocol);
+            }
+        }
+        while self.body_n < self.expected {
+            match c
+                .reader()
+                .read(&mut self.buf[8 + self.body_n..8 + self.expected])
+            {
+                Ok(0) => return Err(End::Protocol),
+                Ok(n) => self.body_n += n,
+                Err(e) if blocked(&e) => return Ok(None),
+                Err(_) => return Err(End::Protocol),
+            }
+        }
+        let n = self.expected;
+        self.head_n = 0;
+        self.body_n = 0;
+        self.expected = 0;
+        self.since = None;
+        Ok(Some(n))
+    }
+}

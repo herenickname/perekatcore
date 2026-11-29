@@ -1,0 +1,55 @@
+{
+  "role": "server",
+  "private_key_file": "/etc/perekat/server.key",
+  "peer_public_key": "<CLIENT_NOISE_PUBLIC_KEY_HEX_64>",
+  "tun": {
+    "name": "pk0",
+    "local": "10.77.0.2",
+    "peer": "10.77.0.1"
+  },
+  "floor_outer_mtu": 1200,
+  "rekey_seconds": 120,
+  "stats_file": "/run/perekat/server-stats.json",
+  "paths": [
+    {
+      "name": "quic443",
+      "transport": "quic",
+      "local": "<SERVER_WAN_IP>:443",
+      "outer_mtu": 1500,
+      "quic": {
+        "ca_file": "/etc/perekat/ca.crt",
+        "cert_file": "/etc/perekat/server.crt",
+        "key_file": "/etc/perekat/server.key.pem",
+        "peer_cert_file": "/etc/perekat/client.crt",
+        "congestion_control": "bbr"
+      }
+    },
+    {
+      "name": "tls443",
+      "transport": "tls",
+      "local": "<SERVER_WAN_IP>:443",
+      "outer_mtu": 1500,
+      "tls": {
+        "ca_file": "/etc/perekat/ca.crt",
+        "cert_file": "/etc/perekat/server.crt",
+        "key_file": "/etc/perekat/server.key.pem",
+        "connections": 2,
+        "record_mtu": 1440
+      }
+    }
+  ],
+  "gateway": {
+    "mode": "server",
+    "egress_interface": "eth0",
+    "egress_source_ip": "<SERVER_WAN_IP>"
+  },
+  "traffic": {
+    "multipath_tcp": true
+  },
+  "split_tcp": {
+    "enabled": true,
+    "listen_port": 4443,
+    "origin_cc": "bbr",
+    "install_nft": true
+  }
+}

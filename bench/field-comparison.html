@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Perekat M3 vs Xray Hysteria2 — Field Benchmark</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: var(--font-sans); color: var(--foreground); font-size: 13px; line-height: 1.4; }
+  .stack { display: flex; flex-direction: column; gap: 14px; width: 100%; }
+  .box { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
+  .hd { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+  .hd h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  .meta { font-size: 11px; color: var(--muted-foreground); font-family: var(--font-mono); }
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 8px; font-size: 11px; color: var(--muted-foreground); }
+  .leg-item { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; vertical-align: middle; margin-right: 6px; flex-shrink: 0; }
+  .legend .dot { margin-right: 0; }
+  .tbl-wrap { width: 100%; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th { text-align: left; font-weight: 600; color: var(--muted-foreground); font-size: 11px; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th.num, td.num { text-align: right; font-family: var(--font-mono); white-space: nowrap; }
+  td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  tr.grp-start td { border-top: 2px solid var(--border); }
+  td.phase-cell { font-weight: 600; background: var(--secondary); border-right: 1px solid var(--border); white-space: nowrap; }
+  .sub { font-size: 10px; color: var(--muted-foreground); font-family: var(--font-mono); }
+  .ok { color: var(--success); font-weight: 600; }
+  .warn { color: var(--warning); font-weight: 600; }
+  .bad { color: var(--destructive); font-weight: 600; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+  .card-title { font-size: 12px; font-weight: 600; margin: 0 0 8px 0; }
+  .kv { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; padding: 3px 0; border-bottom: 1px solid var(--border); }
+  .kv:last-child { border-bottom: 0; }
+  .kv span:first-child { color: var(--muted-foreground); }
+  .kv span:last-child { font-family: var(--font-mono); text-align: right; }
+</style>
+</head>
+<body>
+<div class="stack">
+  <div class="box">
+    <div class="hd">
+      <h2>Полевая скорость TCP (Мбит/с, post-warmup 9 с, WAN Client → 198.51.100.20)</h2>
+      <span class="meta">Client 198.51.100.50 · ARM64 ↔ x86_64</span>
+    </div>
+    <div class="legend">
+      <span class="leg-item"><span class="dot" style="background:var(--chart-5)"></span>Perekat M3 L3 (quic+tls)</span><span class="leg-item"><span class="dot" style="background:var(--chart-2)"></span>Perekat M3 Split-TCP (quic+tls)</span><span class="leg-item"><span class="dot" style="background:var(--chart-1)"></span>Perekat M3 Split-TCP (QUIC)</span><span class="leg-item"><span class="dot" style="background:var(--chart-3)"></span>Xray Hysteria2 (UDP/443)</span>
+    </div>
+    <svg viewBox="0 0 700 260" style="width:100%;height:260px;display:block" role="img" aria-label="Throughput comparison Mbps">
+<line x1="44" y1="226.0" x2="686" y2="226.0" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
+<text x="36" y="230.0" text-anchor="end" fill="var(--muted-foreground)" font-size="11" font-family="var(--font-mono)">0</text>
+<line x1="44" y1="178.5" x2="686" y2="178.5" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
+<text x="36" y="182.5" text-anchor="end" fill="var(--muted-foreground)" font-size="11" font-family="var(--font-mono)">200</text>
+<line x1="44" y1="130.9" x2="686" y2="130.9" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
+<text x="36" y="134.9" text-anchor="end" fill="var(--muted-foreground)" font-size="11" font-family="var(--font-mono)">400</text>
+<line x1="44" y1="83.4" x2="686" y2="83.4" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
+<text x="36" y="87.4" text-anchor="end" fill="var(--muted-foreground)" font-size="11" font-family="var(--font-mono)">600</text>
+<line x1="44" y1="35.9" x2="686" y2="35.9" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
+<text x="36" y="39.9" text-anchor="end" fill="var(--muted-foreground)" font-size="11" font-family="var(--font-mono)">800</text>
+<rect x="61.7" y="224.0" width="28.3" height="2.0" rx="3" fill="var(--chart-5)" />
+<text x="75.8" y="219.0" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="var(--font-mono)">0.58</text>
+<rect x="94.0" y="124.2" width="28.3" height="101.8" rx="3" fill="var(--chart-2)" />
+<text x="108.1" y="119.2" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="var(--font-mono)">429</text>
+<rect x="126.2" y="97.4" width="28.3" height="128.6" rx="3" fill="var(--chart-1)" />
+<text x="140.4" y="92.4" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="var(--font-mono)">541</text>
+<rect x="158.5" y="201.3" width="28.3" height="24.7" rx="3" fill="var(--chart-3)" />
+<text x="172.7" y="196.3" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="var(--font-mono)">104</text>
+<text x="124.2" y="246.0" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600" font-family="var(--font-sans)">P1 Down</text>
+<rect x="222.2" y="216.7" width="28.3" height="9.3" rx="3" fill="var(--chart-5)" />
+<text x="236.3" y="211.7" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="var(--font-mono)">39.2</text>
+<rect x="254.5" y="220.4" width="28.3" height="5.6" rx="3" fill="var(--chart-2)" />
+<text x="268.6" y="215.4" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="var(--font-mono)">23.5</text>
+<rect x="286.8" y="123.5" width="28.3" height="102.5" rx="3" fill="var(--chart-1)" />
+<text x="300.9" y="118.5" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="var(--font-mono)">431</text>
+<rect x="319.0" y="134.2" width="28.3" height="91.8" rx="3" fill="var(--chart-3)" />
+<text x="333.2" y="129.2" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="var(--font-mono)">386</text>
+<text x="284.8" y="246.0" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600" font-family="var(--font-sans)">P1 Up</text>
+<rect x="382.7" y="224.0" width="28.3" height="2.0" rx="3" fill="var(--chart-5)" />
+<text x="396.8" y="219.0" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="var(--font-mono)">0.96</text>
+<rect x="415.0" y="92.0" width="28.3" height="134.0" rx="3" fill="var(--chart-2)" />
+<text x="429.1" y="87.0" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="var(--font-mono)">564</text>
+<rect x="447.2" y="36.3" width="28.3" height="189.7" rx="3" fill="var(--chart-1)" />
+<text x="461.4" y="31.3" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="var(--font-mono)">798</text>
+<rect x="479.5" y="168.5" width="28.3" height="57.5" rx="3" fill="var(--chart-3)" />
+<text x="493.7" y="163.5" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="var(--font-mono)">242</text>
+<text x="445.2" y="246.0" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600" font-family="var(--font-sans)">P4 Down</text>
+<rect x="543.2" y="206.1" width="28.3" height="19.9" rx="3" fill="var(--chart-5)" />
+<text x="557.3" y="201.1" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="var(--font-mono)">83.9</text>
+<rect x="575.5" y="103.4" width="28.3" height="122.6" rx="3" fill="var(--chart-2)" />
+<text x="589.6" y="98.4" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="var(--font-mono)">516</text>
+<rect x="607.8" y="84.2" width="28.3" height="141.8" rx="3" fill="var(--chart-1)" />
+<text x="621.9" y="79.2" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="var(--font-mono)">597</text>
+<rect x="640.0" y="103.3" width="28.3" height="122.7" rx="3" fill="var(--chart-3)" />
+<text x="654.2" y="98.3" text-anchor="middle" fill="var(--foreground)" font-size="10" font-family="var(--font-mono)">516</text>
+<text x="605.8" y="246.0" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="600" font-family="var(--font-sans)">P4 Up</text>
+</svg>
+  </div>
+
+  <div class="box">
+    <div class="hd">
+      <h2>Сводка фаз: скорость, 20 Гц UDP под нагрузкой, WAN-трафик, CPU и RSS</h2>
+      <span class="meta">Early/Late · p50/p99 мс · просрочки &gt;80/&gt;100 мс</span>
+    </div>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Фаза</th>
+            <th>Стек</th>
+            <th class="num">Мбит/с<div class="sub">early→late</div></th>
+            <th class="num">UDP мс<div class="sub">p50 / p99</div></th>
+            <th class="num">Потери<div class="sub">&gt;80/&gt;100</div></th>
+            <th class="num">Wire<div class="sub">доля WAN</div></th>
+            <th class="num">CPU мс/МиБ<div class="sub">RSS cli/srv</div></th>
+            <th class="num">SHA</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+  <td rowspan="4" class="phase-cell">P1 Down</td>
+  <td><span class="dot" style="background:var(--chart-5)"></span>Perekat M3 L3 (quic+tls)</td>
+  <td class="num"><strong>0.58</strong><div class="sub">0.4→0.5</div></td>
+  <td class="num">66.3 / 205.0</td>
+  <td class="num"><span class="bad">5.88%</span><div class="sub">45/27</div></td>
+  <td class="num">3.339×<div class="sub">QUIC 51% / TLS 49%</div></td>
+  <td class="num">520.0 / 1026.7<div class="sub">6.6 / 9.6 MiB</div></td>
+  <td class="num"><span class="ok">OK</span></td>
+</tr><tr>
+  
+  <td><span class="dot" style="background:var(--chart-2)"></span>Perekat M3 Split-TCP (quic+tls)</td>
+  <td class="num"><strong>428.56</strong><div class="sub">440.4→424.9</div></td>
+  <td class="num">29.8 / 71.7</td>
+  <td class="num"><span class="ok">0.00%</span><div class="sub">1/1</div></td>
+  <td class="num">1.135×<div class="sub">QUIC 99% / TLS 1%</div></td>
+  <td class="num">10.5 / 17.2<div class="sub">15.1 / 27.2 MiB</div></td>
+  <td class="num"><span class="ok">OK</span></td>
+</tr><tr>
+  
+  <td><span class="dot" style="background:var(--chart-1)"></span>Perekat M3 Split-TCP (QUIC)</td>
+  <td class="num"><strong>541.17</strong><div class="sub">582.5→522.6</div></td>
+  <td class="num">41.5 / 187.3</td>
+  <td class="num"><span class="warn">1.18%</span><div class="sub">7/5</div></td>
+  <td class="num">1.144×<div class="sub">QUIC 100%</div></td>
+  <td class="num">10.1 / 14.4<div class="sub">15.2 / 28.0 MiB</div></td>
+  <td class="num"><span class="ok">OK</span></td>
+</tr><tr>
+  
+  <td><span class="dot" style="background:var(--chart-3)"></span>Xray Hysteria2 (UDP/443)</td>
+  <td class="num"><strong>103.75</strong><div class="sub">84.0→146.4</div></td>
+  <td class="num">53.2 / 67.7</td>
+  <td class="num"><span class="bad">14.12%</span><div class="sub">24/24</div></td>
+  <td class="num">1.219×<div class="sub">QUIC 100%</div></td>
+  <td class="num">16.6 / 28.2<div class="sub">44.5 / 45.9 MiB</div></td>
+  <td class="num"><span class="ok">OK</span></td>
+</tr><tr class="grp-start">
+  <td rowspan="4" class="phase-cell">P1 Up</td>
+  <td><span class="dot" style="background:var(--chart-5)"></span>Perekat M3 L3 (quic+tls)</td>
+  <td class="num"><strong>39.21</strong><div class="sub">34.8→41.1</div></td>
+  <td class="num">33.2 / 41.6</td>
+  <td class="num"><span class="ok">0.00%</span><div class="sub">0/0</div></td>
+  <td class="num">1.157×<div class="sub">QUIC 89% / TLS 11%</div></td>
+  <td class="num">17.3 / 41.3<div class="sub">7.7 / 10.2 MiB</div></td>
+  <td class="num"><span class="ok">OK</span></td>
+</tr><tr>
+  
+  <td><span class="dot" style="background:var(--chart-2)"></span>Perekat M3 Split-TCP (quic+tls)</td>
+  <td class="num"><strong>23.49</strong><div class="sub">49.3→6.3</div></td>
+  <td class="num">45.6 / 49.4</td>
+  <td class="num"><span class="ok">0.00%</span><div class="sub">0/0</div></td>
+  <td class="num">1.251×<div class="sub">QUIC 90% / TLS 10%</div></td>
+  <td class="num">34.9 / 66.4<div class="sub">21.5 / 27.2 MiB</div></td>
+  <td class="num"><span class="ok">OK</span></td>
+</tr><tr>
+  
+  <td><span class="dot" style="background:var(--chart-1)"></span>Perekat M3 Split-TCP (QUIC)</td>
+  <td class="num"><strong>431.19</strong><div class="sub">458.2→417.6</div></td>
+  <td class="num">37.6 / 46.6</td>
+  <td class="num"><span class="warn">2.35%</span><div class="sub">4/4</div></td>
+  <td class="num">1.298×<div class="sub">QUIC 100%</div></td>
+  <td class="num">9.9 / 15.8<div class="sub">21.8 / 28.0 MiB</div></td>
+  <td class="num"><span class="ok">OK</span></td>
+</tr><tr>
+  
+  <td><span class="dot" style="background:var(--chart-3)"></span>Xray Hysteria2 (UDP/443)</td>
+  <td class="num"><strong>386.29</strong><div class="sub">457.9→475.6</div></td>
+  <td class="num">58.0 / 106.6</td>
+  <td class="num"><span class="bad">11.76%</span><div class="sub">26/22</div></td>
+  <td class="num">1.054×<div class="sub">QUIC 100%</div></td>
+  <td class="num">4.0 / 8.6<div class="sub">63.1 / 60.9 MiB</div></td>
+  <td class="num"><span class="ok">OK</span></td>
+</tr><tr class="grp-start">
+  <td rowspan="4" class="phase-cell">P4 Down</td>
+  <td><span class="dot" style="background:var(--chart-5)"></span>Perekat M3 L3 (quic+tls)</td>
+  <td class="num"><strong>0.96</strong><div class="sub">0.7→1.1</div></td>
+  <td class="num">56.5 / 178.3</td>
+  <td class="num"><span class="ok">0.00%</span><div class="sub">54/31</div></td>
+  <td class="num">2.537×<div class="sub">QUIC 83% / TLS 17%</div></td>
+  <td class="num">360.0 / 655.0<div class="sub">7.8 / 10.3 MiB</div></td>
+  <td class="num"><span class="ok">OK</span></td>
+</tr><tr>
+  
+  <td><span class="dot" style="background:var(--chart-2)"></span>Perekat M3 Split-TCP (quic+tls)</td>
+  <td class="num"><strong>563.87</strong><div class="sub">575.2→557.2</div></td>
+  <td class="num">56.9 / 76.2</td>
+  <td class="num"><span class="warn">1.76%</span><div class="sub">3/3</div></td>
+  <td class="num">1.106×<div class="sub">QUIC 100% / TLS 0%</div></td>
+  <td class="num">10.5 / 16.1<div class="sub">22.8 / 39.9 MiB</div></td>
+  <td class="num"><span class="ok">OK</span></td>
+</tr><tr>
+  
+  <td><span class="dot" style="background:var(--chart-1)"></span>Perekat M3 Split-TCP (QUIC)</td>
+  <td class="num"><strong>798.04</strong><div class="sub">796.5→792.3</div></td>
+  <td class="num">45.9 / 86.0</td>
+  <td class="num"><span class="warn">2.94%</span><div class="sub">9/5</div></td>
+  <td class="num">1.152×<div class="sub">QUIC 100%</div></td>
+  <td class="num">10.0 / 12.4<div class="sub">24.6 / 47.7 MiB</div></td>
+  <td class="num"><span class="ok">OK</span></td>
+</tr><tr>
+  
+  <td><span class="dot" style="background:var(--chart-3)"></span>Xray Hysteria2 (UDP/443)</td>
+  <td class="num"><strong>242.03</strong><div class="sub">215.9→324.7</div></td>
+  <td class="num">53.0 / 66.7</td>
+  <td class="num"><span class="bad">11.76%</span><div class="sub">20/20</div></td>
+  <td class="num">1.230×<div class="sub">QUIC 100%</div></td>
+  <td class="num">10.0 / 18.0<div class="sub">63.1 / 60.9 MiB</div></td>
+  <td class="num"><span class="ok">OK</span></td>
+</tr><tr class="grp-start">
+  <td rowspan="4" class="phase-cell">P4 Up</td>
+  <td><span class="dot" style="background:var(--chart-5)"></span>Perekat M3 L3 (quic+tls)</td>
+  <td class="num"><strong>83.88</strong><div class="sub">72.8→97.9</div></td>
+  <td class="num">57.9 / 390.3</td>
+  <td class="num"><span class="ok">0.00%</span><div class="sub">61/37</div></td>
+  <td class="num">1.139×<div class="sub">QUIC 100% / TLS 0%</div></td>
+  <td class="num">12.9 / 29.8<div class="sub">8.3 / 10.6 MiB</div></td>
+  <td class="num"><span class="ok">OK</span></td>
+</tr><tr>
+  
+  <td><span class="dot" style="background:var(--chart-2)"></span>Perekat M3 Split-TCP (quic+tls)</td>
+  <td class="num"><strong>515.99</strong><div class="sub">466.8→525.1</div></td>
+  <td class="num">53.0 / 89.5</td>
+  <td class="num"><span class="warn">1.76%</span><div class="sub">5/4</div></td>
+  <td class="num">1.168×<div class="sub">QUIC 99% / TLS 1%</div></td>
+  <td class="num">7.5 / 13.8<div class="sub">42.6 / 39.9 MiB</div></td>
+  <td class="num"><span class="ok">OK</span></td>
+</tr><tr>
+  
+  <td><span class="dot" style="background:var(--chart-1)"></span>Perekat M3 Split-TCP (QUIC)</td>
+  <td class="num"><strong>596.69</strong><div class="sub">601.1→596.8</div></td>
+  <td class="num">39.6 / 57.5</td>
+  <td class="num"><span class="warn">3.53%</span><div class="sub">6/6</div></td>
+  <td class="num">1.197×<div class="sub">QUIC 100%</div></td>
+  <td class="num">7.0 / 12.9<div class="sub">37.4 / 50.4 MiB</div></td>
+  <td class="num"><span class="ok">OK</span></td>
+</tr><tr>
+  
+  <td><span class="dot" style="background:var(--chart-3)"></span>Xray Hysteria2 (UDP/443)</td>
+  <td class="num"><strong>516.40</strong><div class="sub">627.9→606.0</div></td>
+  <td class="num">71.9 / 134.2</td>
+  <td class="num"><span class="bad">16.47%</span><div class="sub">71/35</div></td>
+  <td class="num">1.092×<div class="sub">QUIC 100%</div></td>
+  <td class="num">3.7 / 7.7<div class="sub">84.3 / 102.0 MiB</div></td>
+  <td class="num"><span class="ok">OK</span></td>
+</tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="cards">
+    <div class="box">
+      <h3 class="card-title">Пути WAN и PMTU</h3>
+      <div class="kv"><span>QUIC (UDP/443)</span><span>DF 1438 B (1439 ✕)</span></div>
+      <div class="kv"><span>TLS (TCP/443)</span><span>DF 1438 B (1439 ✕)</span></div>
+      <div class="kv"><span>UDP (4433)</span><span class="bad">DPI блок (DF 0, 993‰)</span></div>
+      <div class="kv"><span>GRE (proto 47)</span><span class="warn">Нет прохода NAT</span></div>
+    </div>
+
+    <div class="box">
+      <h3 class="card-title">Живой Failover 1×TCP (QUIC → TLS, 6 с)</h3>
+      <div class="kv"><span>Целостность SHA-256</span><span class="ok">100% OK (29.3↑ / 30.5↓ МиБ)</span></div>
+      <div class="kv"><span>Макс. пауза RX</span><span>332.14 мс</span></div>
+      <div class="kv"><span>TLS в окне разрыва</span><span>15.72↑ / 14.81↓ МиБ</span></div>
+      <div class="kv"><span>20 Гц UDP в разрыв</span><span class="ok">0.0% потери, p99 71.9 мс</span></div>
+    </div>
+
+    <div class="box">
+      <h3 class="card-title">Публичный выход в Интернет</h3>
+      <div class="kv"><span>Выход по умолчанию</span><span>198.51.100.10</span></div>
+      <div class="kv"><span>Выход Perekat M3</span><span class="ok">198.51.100.20</span></div>
+      <div class="kv"><span>CF 25 МБ (напрямую)</span><span>200.03 Мбит/с (1.000 с)</span></div>
+      <div class="kv"><span>CF 25 МБ (Perekat)</span><span class="ok">234.26 Мбит/с (0.854 с)</span></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

@@ -20,6 +20,8 @@ pub enum Role {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(default)]
+    bundle_paths: bool,
     pub role: Role,
     pub private_key_file: PathBuf,
     pub peer_public_key: String,
@@ -31,6 +33,8 @@ pub struct Config {
     pub rekey_seconds: u64,
     pub stats_file: Option<PathBuf>,
     pub gateway: Option<perekat_gateway::GatewayConfig>,
+    pub routing: Option<crate::routing::RoutingConfig>,
+    pub socks: Option<crate::routing::SocksConfig>,
     pub dns: Option<perekat_dns::DnsConfig>,
     #[serde(default)]
     pub traffic: Traffic,
@@ -163,6 +167,8 @@ pub struct QuicPath {
 #[serde(deny_unknown_fields)]
 pub struct NetworkPath {
     pub name: String,
+    #[serde(default)]
+    pub gre_autopeer: bool,
     pub gre_key_file: Option<PathBuf>,
     #[serde(default)]
     pub transport: Transport,
@@ -285,6 +291,50 @@ impl Config {
     pub fn load(path: &Path) -> io::Result<Self> {
         let text = fs::read(path)?;
         let mut config: Self = serde_json::from_slice(&text).map_err(|e| invalid(e.to_string()))?;
+        if config.bundle_paths {
+            let dir = path.canonicalize()?.parent().unwrap().to_owned();
+            let resolve = |p: &mut PathBuf| {
+                if p.is_relative() {
+                    *p = dir.join(&*p);
+                }
+            };
+            resolve(&mut config.private_key_file);
+            for p in &mut config.paths {
+                if let Some(k) = &mut p.gre_key_file {
+                    resolve(k);
+                }
+                if let Some(t) = &mut p.tls {
+                    for f in [&mut t.ca_file, &mut t.cert_file, &mut t.key_file] {
+                        resolve(f);
+                    }
+                }
+                if let Some(q) = &mut p.quic {
+                    for f in [
+                        &mut q.ca_file,
+                        &mut q.cert_file,
+                        &mut q.key_file,
+                        &mut q.peer_cert_file,
+                    ] {
+                        resolve(f);
+                    }
+                }
+            }
+            if let Some(r) = &mut config.routing {
+                for f in &mut r.direct_cidr_files {
+                    resolve(f);
+                }
+            }
+            for d in config.dns.iter_mut().chain(
+                config
+                    .routing
+                    .iter_mut()
+                    .filter_map(|r| r.direct_dns.as_mut()),
+            ) {
+                if let Some(https) = &mut d.doh {
+                    resolve(&mut https.ca_file);
+                }
+            }
+        }
         if std::env::var_os("PEREKAT_MULTIPATH_TCP").as_deref() == Some(std::ffi::OsStr::new("1")) {
             config.traffic.multipath_tcp = true;
         }
@@ -379,6 +429,7 @@ impl Config {
         if !(5..=3600).contains(&self.rekey_seconds) {
             return Err(invalid("rekey_seconds must be 5 through 3600"));
         }
+        crate::routing::validate(self)?;
         if let Some(dns) = &self.dns {
             dns.validate()?;
         }
@@ -455,6 +506,15 @@ impl Config {
             {
                 return Err(invalid("QUIC and Noise UDP require distinct socket bindings"));
             }
+            if p.gre_autopeer
+                && !(self.role == Role::Server
+                    && p.transport == Transport::Gre
+                    && self.paths.iter().any(|p| {
+                        matches!(p.transport, Transport::Quic | Transport::Tls) && p.local.is_ipv4()
+                    }))
+            {
+                return Err(invalid("gre_autopeer needs a server GRE path and an authenticated IPv4 TLS/QUIC carrier"));
+            }
             if (p.transport == Transport::Gre) != p.gre_key_file.is_some() {
                 return Err(invalid("gre_key_file is required exclusively for GRE"));
             }
@@ -473,7 +533,7 @@ impl Config {
                     if self.paths[..i].iter().any(|old| {
                         old.transport == Transport::Gre
                             && old.local == p.local
-                            && old.peer == p.peer
+                            && (old.peer == p.peer || old.gre_autopeer || p.gre_autopeer)
                             && (p.ifindex.is_none()
                                 || old.ifindex.is_none()
                                 || p.ifindex == old.ifindex)
@@ -482,16 +542,19 @@ impl Config {
                             "duplicate GRE peer pair requires distinct explicit interfaces",
                         ));
                     }
-                    let (SocketAddr::V4(local), Some(SocketAddr::V4(peer))) = (p.local, p.peer)
-                    else {
-                        return Err(invalid("native GRE requires a fixed IPv4 pair"));
+                    let SocketAddr::V4(local) = p.local else {
+                        return Err(invalid("native GRE requires IPv4"));
                     };
                     let unicast = |a: &std::net::Ipv4Addr| (1..224).contains(&a.octets()[0]);
                     if local.port() != 0
-                        || peer.port() != 0
                         || !unicast(local.ip())
-                        || !unicast(peer.ip())
-                        || local.ip() == peer.ip()
+                        || match p.peer {
+                            Some(SocketAddr::V4(peer)) => {
+                                peer.port() != 0 || !unicast(peer.ip()) || local.ip() == peer.ip()
+                            }
+                            Some(SocketAddr::V6(_)) => true,
+                            None => !p.gre_autopeer,
+                        }
                     {
                         return Err(invalid(
                             "native GRE requires distinct unicast IPv4 addresses with port zero",

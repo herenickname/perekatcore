@@ -139,6 +139,8 @@ pub struct Status {
     pub online: bool,
     pub generation: u64,
     pub wan_peer: Option<SocketAddr>,
+    #[serde(skip)]
+    peer_since: Option<std::time::Instant>,
     pub server_name: Option<String>,
     pub negotiated_alpn: Option<String>,
     pub max_datagram: Option<usize>,
@@ -184,6 +186,10 @@ impl Shared {
             .store(max_datagram.unwrap_or(0), Ordering::Release);
         let stats = connection.stats();
         let mut status = self.status();
+        if status.wan_peer != Some(connection.remote_address()) {
+            status.peer_since = Some(std::time::Instant::now());
+            status.wan_peer = Some(connection.remote_address());
+        }
         status.max_datagram = max_datagram;
         status.udp_payload_mtu = stats.path.current_mtu;
         status.rtt_us = stats.path.rtt.as_micros() as u64;
@@ -284,6 +290,14 @@ impl QuicLink {
         self.shared.state()
     }
 
+    pub fn authenticated_peer(&self) -> Option<(std::time::Instant, SocketAddr)> {
+        let s = self.shared.status();
+        if s.online {
+            Some((s.peer_since?, s.wan_peer?))
+        } else {
+            None
+        }
+    }
     pub fn status(&self) -> Status {
         self.shared.status().clone()
     }
@@ -376,6 +390,7 @@ async fn run(
             status.online = true;
             status.generation = generation;
             status.wan_peer = Some(connection.remote_address());
+            status.peer_since = Some(std::time::Instant::now());
             status.server_name = handshake.as_ref().and_then(|data| data.server_name.clone());
             status.negotiated_alpn = handshake
                 .as_ref()

@@ -13,11 +13,15 @@ fn sealed_records_have_distinct_udp_boundaries_and_sources() {
         let dst = rx.local_addr().unwrap();
         let records = [[1; 1232], [2; 1232], [3; 1232], [4; 1232]];
         let batch = records.each_ref().map(|part| part.as_slice());
-        assert_eq!(send_segmented_to(&tx, &batch[..2], dst).unwrap(), None);
+        assert_eq!(send_segmented_to(&tx, &batch[..1], dst).unwrap(), None);
+        assert_eq!(
+            send_segmented_to(&tx, &batch[..2], dst).unwrap(),
+            Some(2 * 1232)
+        );
         let unequal = [batch[0], &batch[1][..1231], batch[2]];
         assert_eq!(send_segmented_to(&tx, &unequal, dst).unwrap(), None);
         assert_eq!(send_segmented_to(&tx, &batch, dst).unwrap(), Some(4 * 1232));
-        for expected in batch {
+        for &expected in batch[..2].iter().chain(&batch) {
             let mut packet = [0u8; 1600];
             let (n, src) = rx.recv_from(&mut packet).unwrap();
             assert_eq!(&packet[..n], expected);

@@ -90,6 +90,12 @@ pub fn build_nft_script(cfg: &Config, listen_port: u16, delete_existing: bool) -
         "add rule ip {TABLE_NAME} prerouting ip daddr {{ {} }} return\n",
         RESERVED_CIDRS.join(", ")
     ));
+    if cfg.routing.is_some() {
+        s.push_str(&format!(
+            "add rule ip {TABLE_NAME} prerouting meta mark {} return\n",
+            perekat_gateway::DIRECT
+        ));
+    }
     if !is_in_reserved_cidr(source_cidr.network()) {
         s.push_str(&format!(
             "add rule ip {TABLE_NAME} prerouting ip daddr {source_cidr} return\n"
@@ -150,6 +156,7 @@ fn run_nft(script: &str) -> std::io::Result<()> {
 
 pub struct SplitTcpNft {
     script_create: Option<String>,
+    policy_table: Option<String>,
     enabled: bool,
     installed: bool,
     down_since: Option<Instant>,
@@ -158,13 +165,18 @@ pub struct SplitTcpNft {
 impl SplitTcpNft {
     pub fn new(cfg: &Config, listen_port: u16, enabled: bool) -> Self {
         let active = enabled && cfg_is_client(cfg);
-        let script_create = if active {
+        let policy_table = cfg
+            .routing
+            .as_ref()
+            .map(|_| perekat_gateway::policy_table(&cfg.tun.name));
+        let script_create = if active && policy_table.is_none() {
             build_nft_script(cfg, listen_port, false)
         } else {
             None
         };
         Self {
             script_create,
+            policy_table,
             enabled: active,
             installed: false,
             down_since: None,
@@ -178,7 +190,12 @@ impl SplitTcpNft {
         if any_path_healthy {
             self.down_since = None;
             if !self.installed {
-                if let Some(base) = &self.script_create {
+                if let Some(table) = &self.policy_table {
+                    match run_nft(&format!("add element inet {table} intercept {{ tcp }}\n")) {
+                        Ok(()) => self.installed = true,
+                        Err(e) => eprintln!("perekat split-tcp enable: {e}"),
+                    }
+                } else if let Some(base) = &self.script_create {
                     let script = if table_exists() {
                         format!("delete table ip {TABLE_NAME}\n{base}")
                     } else {
@@ -200,7 +217,15 @@ impl SplitTcpNft {
     }
 
     pub fn uninstall(&mut self) {
-        if self.installed || table_exists() {
+        if !self.enabled || !self.installed {
+            return;
+        }
+        if let Some(t) = &self.policy_table {
+            if let Err(e) = run_nft(&format!("destroy element inet {t} intercept {{ tcp }}\n")) {
+                eprintln!("perekat split-tcp disable: {e}");
+                return;
+            }
+        } else {
             let _ = run_nft(&format!("delete table ip {TABLE_NAME}\n"));
         }
         self.installed = false;
@@ -232,7 +257,7 @@ mod tests {
             "peer_public_key": "01".repeat(32),
             "tun": {"name": "rt0", "local": "10.123.71.1", "peer": "10.123.71.2"},
             "paths": [
-                {"name": "gre", "transport": "gre", "local": "100.64.71.2:0", "peer": "198.19.71.1:0", "gre_key_file": "/keys/gre.key"}
+                {"name": "gre", "transport": "gre", "local": "100.64.71.2:0", "peer": "203.0.113.71:0", "gre_key_file": "/keys/gre.key"}
             ],
             "gateway": {
                 "mode": "client",
@@ -247,7 +272,7 @@ mod tests {
         assert!(script.contains("create table ip perekat_split_tcp"));
         assert!(script.contains("iifname != \"lan0\" return"));
         assert!(script.contains("ip daddr 192.0.2.0/24 return"));
-        assert!(script.contains("ip daddr { 198.19.71.1 } return"));
+        assert!(script.contains("ip daddr { 203.0.113.71 } return"));
         // 10.123.71.1 and 100.64.71.2 are already in 10.0.0.0/8 and 100.64.0.0/10 so must NOT cause set interval overlap
         assert!(!script.contains("10.123.71.1"));
         assert!(!script.contains("100.64.71.2"));

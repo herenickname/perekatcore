@@ -1,0 +1,394 @@
+use super::{Config, Identity, Result};
+use rcgen::{
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
+    KeyPair, KeyUsagePurpose,
+};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Write},
+    net::Ipv4Addr,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::Path,
+};
+
+pub const USAGE:&str="perekatd init --out DIR --client-ip IP --server-ip IP --lan-interface IFACE --lan-cidr CIDR --server-interface IFACE [--egress-ip IP] [--server-endpoint IP]\nperekatd install --config FILE\nperekatd status --config FILE";
+
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut f = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
+pub fn init(args: &[String]) -> Result<()> {
+    let mut opts = BTreeMap::new();
+    for pair in args.chunks(2) {
+        if pair.len() != 2
+            || !matches!(
+                pair[0].as_str(),
+                "--out"
+                    | "--client-ip"
+                    | "--server-ip"
+                    | "--server-endpoint"
+                    | "--lan-interface"
+                    | "--lan-cidr"
+                    | "--server-interface"
+                    | "--egress-ip"
+            )
+            || opts.insert(pair[0].as_str(), pair[1].as_str()).is_some()
+        {
+            return Err(USAGE.into());
+        }
+    }
+    let arg = |key: &str| {
+        opts.get(key)
+            .copied()
+            .ok_or_else(|| format!("missing {key}\n{USAGE}"))
+    };
+    let out = Path::new(arg("--out")?);
+    let client_ip: Ipv4Addr = arg("--client-ip")?.parse()?;
+    let server_ip: Ipv4Addr = arg("--server-ip")?.parse()?;
+    let peer: Ipv4Addr = opts
+        .get("--server-endpoint")
+        .map(|s| s.parse())
+        .transpose()?
+        .unwrap_or(server_ip);
+    let lan = arg("--lan-interface")?;
+    let cidr: ipnet::Ipv4Net = arg("--lan-cidr")?.parse()?;
+    let wan = arg("--server-interface")?;
+    let exit_ip: Ipv4Addr = opts
+        .get("--egress-ip")
+        .map(|s| s.parse())
+        .transpose()?
+        .unwrap_or(server_ip);
+    let mut ca_params = CertificateParams::default();
+    ca_params.distinguished_name = DistinguishedName::new();
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, "Perekat deployment CA");
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    let ca_key = KeyPair::generate()?;
+    let ca = ca_params.self_signed(&ca_key)?;
+    let leaf = |server| -> Result<_> {
+        let name = if server {
+            "perekat.internal"
+        } else {
+            "client.perekat.internal"
+        };
+        let mut params = CertificateParams::new(vec![name.to_string()])?;
+        params.distinguished_name = DistinguishedName::new();
+        params.distinguished_name.push(DnType::CommonName, name);
+        params.extended_key_usages = vec![if server {
+            ExtendedKeyUsagePurpose::ServerAuth
+        } else {
+            ExtendedKeyUsagePurpose::ClientAuth
+        }];
+        let key = KeyPair::generate()?;
+        Ok((
+            params.signed_by(&key, &ca, &ca_key)?.pem(),
+            key.serialize_pem(),
+        ))
+    };
+    let leaves = [leaf(false)?, leaf(true)?];
+    let identities = [Identity::generate()?, Identity::generate()?];
+    let mut gre = zeroize::Zeroizing::new([0u8; 32]);
+    getrandom::getrandom(gre.as_mut_slice()).map_err(|_| "GRE entropy unavailable")?;
+    fs::DirBuilder::new().mode(0o700).create(out)?;
+    let result = (|| -> Result<()> {
+        for (i, role) in ["client", "server"].into_iter().enumerate() {
+            let dir = out.join(role);
+            fs::DirBuilder::new().mode(0o700).create(&dir)?;
+            for (name, bytes) in [
+                ("ca.crt", ca.pem().into_bytes()),
+                ("node.crt", leaves[i].0.as_bytes().to_vec()),
+                ("peer.crt", leaves[1 - i].0.as_bytes().to_vec()),
+            ] {
+                write_new(&dir.join(name), &bytes)?;
+            }
+            write_new(&dir.join("node.pem"), leaves[i].1.as_bytes())?;
+            write_new(&dir.join("noise.key"), &identities[i].secret_bytes())?;
+            write_new(&dir.join("gre.key"), gre.as_slice())?;
+            let mut cfg: Value = serde_json::from_str(if i == 0 {
+                include_str!("../deploy/examples/client.json")
+            } else {
+                include_str!("../deploy/examples/server.json")
+            })?;
+            cfg["bundle_paths"] = true.into();
+            cfg["private_key_file"] = "noise.key".into();
+            cfg["peer_public_key"] = hex::encode(identities[1 - i].public_key()).into();
+            let local = if i == 0 { client_ip } else { server_ip };
+            for p in cfg["paths"].as_array_mut().unwrap() {
+                p["local"] = format!("{local}:{}", if i == 0 { 0 } else { 443 }).into();
+                if i == 0 {
+                    p["peer"] = format!("{peer}:443").into();
+                }
+                let transport = p["transport"].as_str().unwrap().to_owned();
+                let t = &mut p[&transport];
+                t["ca_file"] = "ca.crt".into();
+                t["cert_file"] = "node.crt".into();
+                t["key_file"] = "node.pem".into();
+                if transport == "quic" {
+                    t["peer_cert_file"] = "peer.crt".into();
+                }
+                if i == 0 {
+                    t["server_name"] = "perekat.internal".into();
+                }
+            }
+            let mut g = json!({"name":"gre","transport":"gre","local":format!("{local}:0"),"gre_key_file":"gre.key"});
+            if i == 0 {
+                g["peer"] = format!("{peer}:0").into();
+            } else {
+                g["gre_autopeer"] = true.into();
+            }
+            cfg["paths"].as_array_mut().unwrap().push(g);
+            if i == 0 {
+                cfg["gateway"]["lan_interface"] = lan.into();
+                cfg["gateway"]["source_cidr"] = cidr.to_string().into();
+                cfg["routing"] = json!({});
+                cfg["socks"] = json!({"direct":"127.0.0.1:1081","tunnel":"127.0.0.1:1082"});
+            } else {
+                cfg["gateway"]["egress_interface"] = wan.into();
+                cfg["gateway"]["egress_source_ip"] = exit_ip.to_string().into();
+            }
+            let path = dir.join(format!("{role}.json"));
+            write_new(&path, &serde_json::to_vec_pretty(&cfg)?)?;
+            Config::load(&path)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(out);
+    }
+    result?;
+    println!(
+        "Created {} and {}",
+        out.join("client/client.json").display(),
+        out.join("server/server.json").display()
+    );
+    Ok(())
+}
+
+pub fn status(path: &Path) -> Result<()> {
+    #[derive(serde::Deserialize)]
+    struct StatusConfig {
+        stats_file: Option<std::path::PathBuf>,
+    }
+    let cfg: StatusConfig = serde_json::from_slice(&fs::read(path)?)?;
+    let file = cfg
+        .stats_file
+        .filter(|p| p.is_absolute())
+        .ok_or("configure an absolute stats_file to enable status")?;
+    let f = fs::File::open(file)?;
+    let age = f.metadata()?.modified()?.elapsed().unwrap_or_default();
+    let mut value: Value = serde_json::from_reader(f)?;
+    value["snapshot_age_ms"] = u64::try_from(age.as_millis()).unwrap_or(u64::MAX).into();
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut stdout, &value)?;
+    writeln!(stdout)?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn copy_assets(
+    value: &mut Value,
+    base: &Path,
+    dest: &Path,
+    files: &mut BTreeMap<std::path::PathBuf, String>,
+) -> Result<()> {
+    fn copy(
+        v: &mut Value,
+        base: &Path,
+        dest: &Path,
+        files: &mut BTreeMap<std::path::PathBuf, String>,
+    ) -> Result<()> {
+        let Some(name) = v.as_str() else {
+            return Ok(());
+        };
+        let path = base.join(name).canonicalize()?;
+        let n = files.len();
+        let name = match files.entry(path) {
+            std::collections::btree_map::Entry::Occupied(e) => e.get().clone(),
+            std::collections::btree_map::Entry::Vacant(e) => {
+                let label = e
+                    .key()
+                    .file_name()
+                    .and_then(|f| f.to_str())
+                    .ok_or("invalid credential filename")?;
+                let name = format!("{n}-{label}");
+                write_new(&dest.join(&name), &fs::read(e.key())?)?;
+                e.insert(name.clone());
+                name
+            }
+        };
+        *v = name.into();
+        Ok(())
+    }
+    if let Some(o) = value.as_object_mut() {
+        for (key, v) in o {
+            match key.as_str() {
+                "private_key_file" | "gre_key_file" | "ca_file" | "cert_file" | "key_file"
+                | "peer_cert_file" => copy(v, base, dest, files)?,
+                "direct_cidr_files" => {
+                    if let Some(paths) = v.as_array_mut() {
+                        for path in paths {
+                            copy(path, base, dest, files)?;
+                        }
+                    }
+                }
+                _ => copy_assets(v, base, dest, files)?,
+            }
+        }
+    } else if let Some(a) = value.as_array_mut() {
+        for v in a {
+            copy_assets(v, base, dest, files)?;
+        }
+    }
+    Ok(())
+}
+#[cfg(target_os = "linux")]
+pub fn install(path: &Path) -> Result<()> {
+    use std::{
+        os::unix::{
+            fs::{MetadataExt, PermissionsExt},
+            io::AsRawFd,
+        },
+        process::Command,
+    };
+    if unsafe { libc::geteuid() } != 0 {
+        return Err("service installation needs root".into());
+    }
+    let path = path.canonicalize()?;
+    let exe = std::env::current_exe()?;
+    let check = |config: &Path| -> Result<()> {
+        if !Command::new(&exe)
+            .arg("check-config")
+            .arg("--config")
+            .arg(config)
+            .status()?
+            .success()
+        {
+            return Err("configuration validation failed".into());
+        }
+        Ok(())
+    };
+    check(&path)?;
+    let cfg = Config::load(&path)?;
+    let forwarding = if cfg.gateway.is_some() {
+        "ExecStartPre=/usr/sbin/sysctl -qw net.ipv4.ip_forward=1\n"
+    } else {
+        ""
+    };
+    let unit = format!("[Unit]
+Description=Perekat gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+RuntimeDirectory=perekat perekat-gateway
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStartPre=/etc/perekat/installed/perekatd check-config --config /etc/perekat/installed/node.json
+{forwarding}ExecStart=/etc/perekat/installed/perekatd run --config /etc/perekat/installed/node.json
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65536
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
+");
+    let target = Path::new("/etc/systemd/system/perekat.service");
+    if target.try_exists()? && fs::read(target)? != unit.as_bytes() {
+        return Err("existing perekat.service has different contents".into());
+    }
+    let root = Path::new("/etc/perekat");
+    if !root.try_exists()? {
+        fs::DirBuilder::new().mode(0o700).create(root)?;
+    }
+    let meta = root.symlink_metadata()?;
+    if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+        return Err("unsafe /etc/perekat permissions".into());
+    }
+    let lock = fs::File::open(root)?;
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let live = root.join("installed");
+    let tmp = root.join(format!(".install-{}", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&tmp)?;
+    let result = (|| -> Result<()> {
+        let mut json: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        copy_assets(
+            &mut json,
+            path.parent().unwrap(),
+            &tmp,
+            &mut BTreeMap::new(),
+        )?;
+        json["bundle_paths"] = true.into();
+        write_new(&tmp.join("node.json"), &serde_json::to_vec_pretty(&json)?)?;
+        let binary = tmp.join("perekatd");
+        fs::copy(&exe, &binary)?;
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))?;
+        check(&tmp.join("node.json"))?;
+        if live.try_exists()? {
+            // Keep edits to the installed configuration and credentials across retries.
+            if path != live.join("node.json") {
+                for f in fs::read_dir(&tmp)? {
+                    let f = f?;
+                    if f.file_name() != "perekatd"
+                        && fs::read(f.path())? != fs::read(live.join(f.file_name()))?
+                    {
+                        return Err("installed settings differ; edit /etc/perekat/installed/node.json and install that file".into());
+                    }
+                }
+            }
+            if exe != live.join("perekatd") {
+                fs::rename(binary, live.join("perekatd"))?;
+            }
+        } else {
+            fs::rename(&tmp, &live)?;
+        }
+        Ok(())
+    })();
+    if tmp.exists() {
+        fs::remove_dir_all(tmp)?;
+    }
+    result?;
+    if !target.try_exists()? {
+        let temp = target.with_extension(format!("service.{}.tmp", std::process::id()));
+        write_new(&temp, unit.as_bytes())?;
+        let result = (|| {
+            fs::set_permissions(&temp, fs::Permissions::from_mode(0o644))?;
+            fs::hard_link(&temp, target)
+        })();
+        fs::remove_file(temp)?;
+        result?;
+    }
+    for args in [
+        &["daemon-reload"][..],
+        &["enable", "perekat.service"],
+        &["restart", "perekat.service"],
+        &["is-active", "--quiet", "perekat.service"],
+    ] {
+        if !Command::new("systemctl").args(args).status()?.success() {
+            return Err(format!("systemctl {} failed", args.join(" ")).into());
+        }
+    }
+    println!(
+        "Installed perekat.service using {}",
+        live.join("node.json").display()
+    );
+    Ok(())
+}
+#[cfg(not(target_os = "linux"))]
+pub fn install(_: &Path) -> Result<()> {
+    Err("install requires Linux systemd".into())
+}

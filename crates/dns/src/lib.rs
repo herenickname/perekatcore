@@ -17,7 +17,32 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(feature = "doh")]
+mod doh;
 mod wire;
+#[cfg(feature = "doh")]
+pub use doh::DohConfig;
+
+/// Per-client DNS routing for a gateway serving ordinary LAN clients.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DnsView {
+    Primary,
+    Secondary,
+    NoData,
+    Refused,
+}
+
+pub trait DnsPolicy: Send + Sync {
+    fn select(&self, client: IpAddr, name: &str, qtype: u16) -> DnsView;
+    fn observe(
+        &self,
+        _client: IpAddr,
+        _name: &str,
+        _records: &[(Ipv4Addr, u32)],
+    ) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 fn local_listen() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 5353))
@@ -41,6 +66,11 @@ pub struct DnsConfig {
     pub listen: SocketAddr,
     /// Numeric address; resolving a hostname through this forwarder could recurse.
     pub upstream: SocketAddr,
+    #[serde(skip)]
+    pub mark: Option<u32>,
+    #[serde(default)]
+    #[cfg(feature = "doh")]
+    pub doh: Option<DohConfig>,
     #[serde(default = "trusted")]
     pub trusted_clients: Vec<String>,
     #[serde(default)]
@@ -59,6 +89,12 @@ fn invalid(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, s)
 }
 impl DnsConfig {
+    pub fn check_upstream(&self) -> io::Result<()> {
+        self.validate()?;
+        #[cfg(feature = "doh")]
+        if let Some(cfg) = &self.doh { doh::Client::new(cfg)?; }
+        Ok(())
+    }
     pub fn validate(&self) -> io::Result<()> {
         let peer = self.upstream.ip();
         if self.upstream.port() == 0
@@ -88,11 +124,11 @@ impl DnsConfig {
         }) {
             return Err(invalid("invalid DNS interface name"));
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         if self.interface.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "DNS interface binding requires Linux",
+                "interface binding unavailable on this platform",
             ));
         }
         if !(1..=32).contains(&self.max_in_flight)
@@ -122,11 +158,28 @@ impl DnsConfig {
 
 struct State {
     config: DnsConfig,
+    #[cfg(feature = "doh")]
+    doh: Option<doh::Client>,
     trusted: Vec<IpNet>,
-    stop: AtomicBool,
+    stop: Arc<AtomicBool>,
+    secondary: Option<Box<State>>,
+    policy: Option<Arc<dyn DnsPolicy>>,
     jobs: AtomicUsize,
 }
 impl State {
+    fn new(config: &DnsConfig, stop: Arc<AtomicBool>) -> io::Result<Self> {
+        config.validate()?;
+        Ok(Self {
+            config: config.clone(),
+            #[cfg(feature = "doh")]
+            doh: config.doh.as_ref().map(doh::Client::new).transpose()?,
+            trusted: config.prefixes()?,
+            stop,
+            secondary: None,
+            policy: None,
+            jobs: AtomicUsize::new(0),
+        })
+    }
     fn timeout(&self) -> Duration {
         Duration::from_millis(self.config.timeout_ms)
     }
@@ -177,8 +230,11 @@ impl State {
         let peer = self.config.upstream;
         let sock = Socket::new(Domain::for_address(peer), kind, Some(proto))?;
         #[cfg(target_os = "linux")]
+        if let Some(mark) = self.config.mark {
+            sock.set_mark(mark)?;
+        }
         if let Some(dev) = &self.config.interface {
-            sock.bind_device(Some(dev.as_bytes()))?
+            bind_interface(&sock, dev, peer.is_ipv4())?;
         }
         let ip = self.config.source_ip.unwrap_or(if peer.is_ipv4() {
             IpAddr::V4(Ipv4Addr::UNSPECIFIED)
@@ -251,13 +307,7 @@ fn write_frame(s: &mut TcpStream, b: &[u8], state: &State, end: Instant) -> io::
     }
     Ok(())
 }
-fn query_tcp(
-    req: &[u8],
-    id: u16,
-    q: &wire::Question,
-    s: &State,
-    end: Instant,
-) -> io::Result<Vec<u8>> {
+fn connect_upstream(s: &State, end: Instant) -> io::Result<TcpStream> {
     s.alive(end)?;
     let sock = s.outbound(Type::STREAM, Protocol::TCP)?;
     match sock.connect(&s.config.upstream.into()) {
@@ -273,7 +323,16 @@ fn query_tcp(
         }
         Err(e) => return Err(e),
     }
-    let mut stream: TcpStream = sock.into();
+    Ok(sock.into())
+}
+fn query_tcp(
+    req: &[u8],
+    id: u16,
+    q: &wire::Question,
+    s: &State,
+    end: Instant,
+) -> io::Result<Vec<u8>> {
+    let mut stream = connect_upstream(s, end)?;
     write_frame(&mut stream, req, s, end)?;
     let response = read_frame(&mut stream, s, end)?.ok_or_else(|| {
         io::Error::new(
@@ -334,19 +393,64 @@ fn query_udp(
         }
     }
 }
-fn resolve(mut req: Vec<u8>, tcp: bool, s: &State, end: Instant) -> Vec<u8> {
+fn resolve(req: Vec<u8>, tcp: bool, s: &State, end: Instant, addr: IpAddr) -> Vec<u8> {
     let parsed = match wire::query(&req, s.config.max_udp_payload) {
         Ok(q) => q,
         Err(rc) => return wire::local_reply(&req, None, u16::from(rc), false),
     };
+    let Some(policy) = &s.policy else {
+        return resolve_parsed(req, tcp, s, end, &parsed);
+    };
+    let Some(hostname) = parsed.question.hostname() else {
+        return wire::local_reply(&req, Some(&parsed), 5, false);
+    };
+    let state = match policy.select(addr, &hostname, parsed.question.kind()) {
+        DnsView::Primary => s,
+        DnsView::Secondary => match &s.secondary {
+            Some(v) => v,
+            None => return wire::local_reply(&req, Some(&parsed), 2, false),
+        },
+        DnsView::NoData => return wire::local_reply(&req, Some(&parsed), 0, false),
+        DnsView::Refused => return wire::local_reply(&req, Some(&parsed), 5, false),
+    };
+    let reply = resolve_parsed(req, tcp, state, end, &parsed);
+    let observed = wire::reachable_a(&reply).and_then(|records| {
+        if records.is_empty() {
+            Ok(())
+        } else {
+            policy.observe(addr, &hostname, &records)
+        }
+    });
+    if observed.is_err() {
+        return wire::local_reply(&reply, Some(&parsed), 2, false);
+    }
+    reply
+}
+
+fn resolve_parsed(
+    mut req: Vec<u8>,
+    tcp: bool,
+    s: &State,
+    end: Instant,
+    parsed: &wire::Query,
+) -> Vec<u8> {
     let client = [req[0], req[1]];
     let mut random = [0; 2];
     if getrandom::getrandom(&mut random).is_err() {
-        return wire::local_reply(&req, Some(&parsed), 2, false);
+        return wire::local_reply(&req, Some(parsed), 2, false);
     }
     req[..2].copy_from_slice(&random);
     let id = u16::from_be_bytes(random);
-    let (result, short) = if tcp || req.len() > usize::from(s.config.max_udp_payload) {
+    #[cfg(feature = "doh")]
+    let https = s
+        .doh
+        .as_ref()
+        .map(|client| client.query(&req, id, &parsed.question, s, end));
+    #[cfg(not(feature = "doh"))]
+    let https: Option<io::Result<Vec<u8>>> = None;
+    let (result, short) = if let Some(answer) = https {
+        (answer, None)
+    } else if tcp || req.len() > usize::from(s.config.max_udp_payload) {
         (query_tcp(&req, id, &parsed.question, s, end), None)
     } else {
         match query_udp(&req, id, &parsed.question, s, end) {
@@ -361,22 +465,22 @@ fn resolve(mut req: Vec<u8>, tcp: bool, s: &State, end: Instant) -> Vec<u8> {
     req[..2].copy_from_slice(&client);
     match result {
         Ok(b) if !tcp && b.len() > parsed.udp_limit => {
-            wire::local_reply(&req, Some(&parsed), wire::rcode(&b), true)
+            wire::local_reply(&req, Some(parsed), wire::rcode(&b), true)
         }
         Ok(mut b) => {
             b[..2].copy_from_slice(&client);
             b
         }
         Err(_) if !tcp && short.is_some() => {
-            wire::local_reply(&req, Some(&parsed), short.unwrap_or(0), true)
+            wire::local_reply(&req, Some(parsed), short.unwrap_or(0), true)
         }
-        Err(_) => wire::local_reply(&req, Some(&parsed), 2, false),
+        Err(_) => wire::local_reply(&req, Some(parsed), 2, false),
     }
 }
 
 enum Client {
     Udp(Vec<u8>, SocketAddr, Arc<UdpSocket>),
-    Tcp(TcpStream),
+    Tcp(TcpStream, SocketAddr),
 }
 struct Job {
     client: Client,
@@ -387,12 +491,12 @@ fn handle(job: Job, s: &State) {
     let end = job.accepted + timeout;
     match job.client {
         Client::Udp(b, addr, sock) => {
-            let response = resolve(b, false, s, end);
+            let response = resolve(b, false, s, end, addr.ip());
             if !s.stop.load(Ordering::Acquire) {
                 let _ = sock.send_to(&response, addr);
             }
         }
-        Client::Tcp(mut sock) => {
+        Client::Tcp(mut sock, addr) => {
             // Each client can pipeline multiple queries. Its connections,
             // time, messages and memory are bounded independently of peer behavior.
             let connection_end = job.accepted + timeout * 4;
@@ -401,7 +505,7 @@ fn handle(job: Job, s: &State) {
                 let Ok(Some(b)) = read_frame(&mut sock, s, deadline) else {
                     break;
                 };
-                let response = resolve(b, true, s, deadline);
+                let response = resolve(b, true, s, deadline, addr.ip());
                 // A timed-out upstream query still gets a short bounded SERVFAIL write.
                 let send_end =
                     connection_end.min(Instant::now() + timeout.min(Duration::from_millis(200)));
@@ -483,7 +587,7 @@ fn dispatch(
             match tcp.accept() {
                 Ok((sock, addr)) if s.allowed(addr.ip()) => {
                     sock.set_nonblocking(true)?;
-                    enqueue(&s, &tx, Client::Tcp(sock));
+                    enqueue(&s, &tx, Client::Tcp(sock, addr));
                 }
                 Ok(_) => {}
                 Err(e)
@@ -504,7 +608,35 @@ pub struct DnsForwarder {
 }
 impl DnsForwarder {
     pub fn start(cfg: &DnsConfig) -> io::Result<Self> {
-        cfg.validate()?;
+        Self::start_inner(cfg, None, None)
+    }
+    pub fn start_with_policy(
+        cfg: &DnsConfig,
+        secondary: Option<&DnsConfig>,
+        policy: Arc<dyn DnsPolicy>,
+    ) -> io::Result<Self> {
+        Self::start_inner(cfg, secondary, Some(policy))
+    }
+    fn start_inner(
+        cfg: &DnsConfig,
+        secondary: Option<&DnsConfig>,
+        policy: Option<Arc<dyn DnsPolicy>>,
+    ) -> io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut state = State::new(cfg, stop.clone())?;
+        state.policy = policy;
+        if let Some(secondary) = secondary {
+            let mut alt = cfg.clone();
+            alt.upstream = secondary.upstream;
+            alt.mark = secondary.mark;
+            #[cfg(feature = "doh")]
+            {
+                alt.doh = secondary.doh.clone();
+            }
+            alt.interface = secondary.interface.clone();
+            alt.source_ip = secondary.source_ip;
+            state.secondary = Some(Box::new(State::new(&alt, stop)?));
+        }
         let udp = Arc::new(UdpSocket::bind(cfg.listen)?);
         let addr = udp.local_addr()?;
         if addr == cfg.upstream {
@@ -513,17 +645,15 @@ impl DnsForwarder {
         let tcp = TcpListener::bind(addr)?;
         udp.set_nonblocking(true)?;
         tcp.set_nonblocking(true)?;
-        let state = Arc::new(State {
-            config: cfg.clone(),
-            trusted: cfg.prefixes()?,
-            stop: AtomicBool::new(false),
-            jobs: AtomicUsize::new(0),
-        });
-        // Fail startup on an unavailable source/interface. Binding an unused
-        // ephemeral socket performs no upstream query or TCP handshake.
-        if cfg.source_ip.is_some() || cfg.interface.is_some() {
-            drop(state.outbound(Type::DGRAM, Protocol::UDP)?);
-            drop(state.outbound(Type::STREAM, Protocol::TCP)?);
+        let state = Arc::new(state);
+        for view in std::iter::once(state.as_ref()).chain(state.secondary.as_deref()) {
+            if addr == view.config.upstream {
+                return Err(invalid("DNS listening socket equals upstream"));
+            }
+            if view.config.source_ip.is_some() || view.config.interface.is_some() {
+                drop(view.outbound(Type::DGRAM, Protocol::UDP)?);
+                drop(view.outbound(Type::STREAM, Protocol::TCP)?);
+            }
         }
         let (tx, rx) = mpsc::sync_channel::<Job>(cfg.max_in_flight);
         let rx = Arc::new(Mutex::new(rx));
@@ -586,5 +716,79 @@ impl DnsForwarder {
 impl Drop for DnsForwarder {
     fn drop(&mut self) {
         let _ = self.close();
+    }
+}
+
+/// Resolves an IPv4 SOCKS domain on an explicit egress. Uses the same checked
+/// upstream transaction, including TCP retry on truncation, as the LAN forwarder.
+pub struct Ipv4Resolver(State);
+impl Ipv4Resolver {
+    pub fn new(config: &DnsConfig) -> io::Result<Self> {
+        Ok(Self(State::new(config, Arc::new(AtomicBool::new(false)))?))
+    }
+    pub fn lookup(&self, hostname: &str) -> io::Result<Vec<(Ipv4Addr, u32)>> {
+        let req = wire::ipv4_query(hostname)?;
+        let parsed = wire::query(&req, self.0.config.max_udp_payload)
+            .map_err(|_| invalid("invalid name query"))?;
+        let deadline = Instant::now() + self.0.timeout();
+        let reply = resolve_parsed(req, false, &self.0, deadline, &parsed);
+        // Large recursive answers can exceed the client's UDP limit even after
+        // a successful upstream TCP retry. Explicitly request the full frame.
+        let reply = if reply[2] & 2 != 0 {
+            resolve_parsed(
+                wire::ipv4_query(hostname)?,
+                true,
+                &self.0,
+                Instant::now() + self.0.timeout(),
+                &parsed,
+            )
+        } else {
+            reply
+        };
+        let records = wire::reachable_a(&reply)?;
+        if records.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "DNS returned no reachable A record",
+            ));
+        }
+        Ok(records)
+    }
+}
+
+/// Pin a new outbound DNS or proxy socket before connect/send. No fallback.
+pub fn bind_interface(socket: &Socket, device: &str, ipv4: bool) -> io::Result<()> {
+    if device.is_empty()
+        || device.len() >= libc::IFNAMSIZ
+        || device
+            .bytes()
+            .any(|b| b == 0 || b == b'/' || b.is_ascii_whitespace())
+    {
+        return Err(invalid("invalid network interface"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = ipv4;
+        socket.bind_device(Some(device.as_bytes()))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::{ffi::CString, num::NonZeroU32};
+        let name = CString::new(device).map_err(|_| invalid("invalid interface"))?;
+        let index = NonZeroU32::new(unsafe { libc::if_nametoindex(name.as_ptr()) })
+            .ok_or_else(io::Error::last_os_error)?;
+        if ipv4 {
+            socket.bind_device_by_index_v4(Some(index))
+        } else {
+            socket.bind_device_by_index_v6(Some(index))
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (socket, ipv4);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "interface binding unavailable",
+        ))
     }
 }

@@ -179,3 +179,120 @@ pub(crate) fn local_reply(req: &[u8], q: Option<&Query>, rcode: u16, truncated: 
     }
     reply
 }
+
+impl Question {
+    pub(super) fn kind(&self) -> u16 {
+        self.kind
+    }
+    pub(super) fn hostname(&self) -> Option<String> {
+        let mut labels = Vec::new();
+        let mut rest = self.name.as_slice();
+        while let Some((&n, tail)) = rest.split_first() {
+            if n == 0 {
+                break;
+            }
+            let (label, next) = tail.split_at(usize::from(n));
+            if !label
+                .iter()
+                .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'-' | b'_'))
+            {
+                return None;
+            }
+            labels.push(std::str::from_utf8(label).ok()?);
+            rest = next;
+        }
+        Some(if labels.is_empty() {
+            ".".into()
+        } else {
+            labels.join(".").to_ascii_lowercase()
+        })
+    }
+}
+
+pub(super) fn ipv4_query(hostname: &str) -> io::Result<Vec<u8>> {
+    let hostname = hostname.strip_suffix('.').unwrap_or(hostname);
+    if hostname.is_empty() || hostname.len() > 253 {
+        return Err(bad());
+    }
+    let mut req = vec![0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    for label in hostname.split('.') {
+        if label.is_empty()
+            || label.len() > 63
+            || !label
+                .bytes()
+                .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'-' | b'_'))
+        {
+            return Err(bad());
+        }
+        req.push(label.len() as u8);
+        req.extend_from_slice(label.as_bytes());
+    }
+    req.extend_from_slice(&[0, 0, 1, 0, 1]);
+    Ok(req)
+}
+
+/// Associate only A RRs at the terminal name in the question's CNAME chain.
+/// Additional-section glue, unrelated answers and truncated messages cannot
+/// establish a name/address association for policy routing.
+pub(super) fn reachable_a(b: &[u8]) -> io::Result<Vec<(std::net::Ipv4Addr, u32)>> {
+    use std::collections::{HashMap, HashSet};
+    use std::net::Ipv4Addr;
+    let (q, mut p) = Question::parse(b)?;
+    if !matches!(q.kind, 1 | 255)
+        || q.class != 1
+        || u16_at(b, 2)? & 0xfa00 != 0x8000
+        || rcode(b) != 0
+    {
+        return Ok(Vec::new());
+    }
+    let mut aliases = HashMap::new();
+    let mut addresses = HashMap::<Vec<u8>, Vec<(Ipv4Addr, u32)>>::new();
+    for _ in 0..u16_at(b, 6)? {
+        let (mut owner, end) = name(b, p)?;
+        owner.make_ascii_lowercase();
+        let kind = u16_at(b, end)?;
+        let class = u16_at(b, end + 2)?;
+        let ttl = u32::from_be_bytes(
+            b.get(end + 4..end + 8)
+                .ok_or_else(bad)?
+                .try_into()
+                .map_err(|_| bad())?,
+        );
+        let ttl = if ttl > i32::MAX as u32 { 0 } else { ttl };
+        let size = usize::from(u16_at(b, end + 8)?);
+        let data = end + 10;
+        p = data + size;
+        let val = b.get(data..p).ok_or_else(bad)?;
+        if class == 1 && kind == 5 {
+            let (mut target, after) = name(b, data)?;
+            if after != p {
+                return Err(bad());
+            }
+            target.make_ascii_lowercase();
+            if aliases.insert(owner, (target, ttl)).is_some() {
+                return Err(bad());
+            }
+        } else if class == 1 && kind == 1 {
+            let octets: [u8; 4] = val.try_into().map_err(|_| bad())?;
+            addresses
+                .entry(owner)
+                .or_default()
+                .push((Ipv4Addr::from(octets), ttl));
+        }
+    }
+    let mut owner = q.name.to_ascii_lowercase();
+    let mut limit = u32::MAX;
+    let mut visited = HashSet::new();
+    while let Some((next, ttl)) = aliases.get(&owner) {
+        if addresses.contains_key(&owner) || !visited.insert(owner.clone()) {
+            return Err(bad());
+        }
+        owner = next.clone();
+        limit = limit.min(*ttl);
+    }
+    let mut found = addresses.remove(&owner).unwrap_or_default();
+    for (_, ttl) in &mut found {
+        *ttl = limit.min(*ttl);
+    }
+    Ok(found)
+}

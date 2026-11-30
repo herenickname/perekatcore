@@ -18,8 +18,10 @@ perekat-dns = { path = "crates/dns" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hex = "0.4"
+rcgen = "0.13"
 getrandom = "0.2"
 libc = "0.2"
+ipnet = { version = "2", features = ["serde"] }
 zeroize = "1"
 signal-hook = "0.3"
 
@@ -28,6 +30,9 @@ perekat-tls-carrier = { path = "crates/tls-carrier" }
 perekat-peer-quic = { path = "crates/peer-quic" }
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
 bytes = "1"
+socket2 = { version = "0.6", features = ["all"] }
+nfq = "0.2.6"
+rustls = { version = "0.23", default-features = false, features = ["ring","std"] }
 
 [profile.release]
 codegen-units = 1

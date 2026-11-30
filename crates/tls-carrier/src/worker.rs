@@ -491,6 +491,7 @@ impl Worker {
             s.online = true;
             s.wan_local = Some(local);
             s.wan_peer = Some(peer);
+            s.peer_since = Some(Instant::now());
             s.negotiated_alpn = negotiated_alpn;
         });
         self.link.store((local_gen << 1) | 1, Ordering::Release);

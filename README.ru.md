@@ -120,7 +120,73 @@ cargo build --release --locked --target aarch64-unknown-linux-gnu --bin perekatd
 
 ---
 
-## Быстрый старт и развёртывание
+Для сквозной проверки в Debian под OrbStack нужны nftables, iproute2, ethtool, conntrack, OpenSSL с поддержкой QUIC, iputils-ping и python3-h2. Тест создаёт пять изолированных сетевых пространств имён.
+
+```bash
+cargo build --release --locked --bin perekatd
+sudo unshare --net --mount --propagation private bash -ec '
+  mount -t tmpfs tmpfs /run
+  mkdir -p /run/netns /run/lock
+  exec python3 -B bench/test_managed.py target/release/perekatd
+'
+```
+
+## Установка одного сервиса
+
+Сгенерируйте пару конфигураций один раз. Укажите IPv4-адреса, назначенные клиенту и серверу, интерфейс клиентской LAN и выходной интерфейс сервера. Если сервер за NAT, передайте его публичный адрес через `--server-endpoint`. Если для исходящего NAT нужен другой адрес сервера, укажите `--egress-ip`.
+
+```bash
+perekatd init --out nodes \
+  --client-ip 192.0.2.10 --server-ip 203.0.113.20 \
+  --lan-interface lan0 --lan-cidr 192.168.10.0/24 --server-interface eth0
+```
+
+В каталоге каждой роли лежат её ключ Noise, ключ и сертификат mTLS, сертификат партнёра, общий ключ GRE и один конфиг. Передайте каждому узлу его каталог по защищённому каналу с сохранением прав файлов. На Linux нужны TUN, systemd, `ip` и `nft` (проверено с nftables 1.1.3). Выполните команду для роли этого узла.
+
+```bash
+# CLIENT
+sudo perekatd install --config nodes/client/client.json
+
+# SERVER
+sudo perekatd install --config nodes/server/server.json
+
+sudo /etc/perekat/installed/perekatd status --config /etc/perekat/installed/node.json
+```
+
+Установщик копирует бинарник и нужные файлы в `/etc/perekat/installed`, включает IPv4 forwarding и запускает `perekat.service`. Для изменения настроек отредактируйте установленный `node.json` и перезапустите службу. В сгенерированном клиентском конфиге LAN идёт через туннель, адрес сервера доступен напрямую. На loopback порт 1081 даёт SOCKS5 CONNECT через WAN, порт 1082 через туннель. Имена разрешаются через DNS выбранного выхода. Для подключения по IPv4-адресу DNS можно не включать.
+
+### Правила маршрутизации и DNS
+
+Добавьте эти поля в конфиг клиента и подставьте свои адреса резолверов и LAN. В `direct-v4.txt` указывается по одной IPv4-сети в формате CIDR на строку. Сюда можно выгрузить региональные префиксы GeoIP и сети игровых серверов. Небольшой список можно задать прямо в `direct_cidrs`. Все поля внутри `routing` опциональны.
+
+```json
+{
+  "dns": {
+    "listen": "192.168.10.1:53",
+    "trusted_clients": ["192.168.10.0/24"],
+    "upstream": "10.77.0.2:5300"
+  },
+  "routing": {
+    "direct_cidr_files": ["direct-v4.txt"],
+    "direct_domains": ["direct.example"],
+    "tunnel_domains": ["private.direct.example"],
+    "direct_dns": {
+      "upstream": "192.0.2.53:443",
+      "doh": {"hostname": "dns.example", "ca_file": "resolver-ca.pem"}
+    },
+    "direct_gateway": "192.168.10.254",
+    "quic_queue": 51421
+  }
+}
+```
+
+Основной DNS upstream доступен через туннель, а `direct_dns` через WAN. Оба поддерживают UDP с повтором по TCP и DoH с POST на `/dns-query` по HTTP/2 или HTTP/1.1. Укажите LAN-клиентам адрес из `dns.listen`. До отправки ответа DNS записывает связанные с именем A-записи в nft-набор для этого клиента и в память процесса. При пересечении доменов выигрывает самый длинный суффикс, при равной длине — правило туннеля. Чтобы передавать запросы AAAA, SVCB и HTTPS, задайте `suppress_ipv6_hints: false`.
+
+Ядро маршрутизирует прямые сети и адреса, известные из DNS. Для остальных назначений Split-TCP проверяет TLS SNI на TCP/443. Поле `quic_queue` включает разбор QUIC Initial на UDP/443. Если имя недоступно, поток идёт в туннель. Опциональный `direct_gateway` создаёт macvlan с отдельным MAC и настройками ARP. Зарезервируйте для него свободный адрес в LAN. Сервер узнаёт адрес GRE-партнёра после аутентификации QUIC/TLS. Для передачи данных по GRE сеть должна пропускать IP-протокол 47.
+
+Клиент резервирует метки `0x504b01` и `0x504b02`, блокирует транзитный IPv6 и диапазон `198.18.0.0/15` с исключением для явно заданного адреса сервера. После аварийного завершения остаётся маршрут blackhole. При SIGTERM служба снимает свои правила и восстанавливает параметры ARP. Команда `status` показывает возраст снимка, адреса партнёров, DNS и SOCKS.
+
+## Ручная установка
 
 Готовые шаблоны конфигураций и hardened `systemd`-юниты лежат в каталоге [`deploy/`](deploy/) (подробная инструкция для релизных архивов — в [`dist/perekat-m3/README.md`](dist/perekat-m3/README.md)).
 

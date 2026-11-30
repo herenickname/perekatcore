@@ -120,7 +120,73 @@ cargo build --release --locked --target aarch64-unknown-linux-gnu --bin perekatd
 
 ---
 
-## Quick Start Deployment
+Run the managed gateway integration test inside an OrbStack Debian machine with nftables, iproute2, ethtool, conntrack, OpenSSL with QUIC support, iputils-ping and python3-h2. The test creates five isolated network namespaces.
+
+```bash
+cargo build --release --locked --bin perekatd
+sudo unshare --net --mount --propagation private bash -ec '
+  mount -t tmpfs tmpfs /run
+  mkdir -p /run/netns /run/lock
+  exec python3 -B bench/test_managed.py target/release/perekatd
+'
+```
+
+## Managed deployment
+
+Generate the pair once. Use the IPv4 addresses assigned to the two hosts and their Linux interface names. For a server behind NAT, pass its public address with `--server-endpoint`. If the server uses another IPv4 address for outbound NAT, pass `--egress-ip`.
+
+```bash
+perekatd init --out nodes \
+  --client-ip 192.0.2.10 --server-ip 203.0.113.20 \
+  --lan-interface lan0 --lan-cidr 192.168.10.0/24 --server-interface eth0
+```
+
+Each role directory contains its own Noise identity, mTLS leaf and private key, the peer certificate, the shared GRE key and one configuration. Transfer the corresponding directory privately to each host, preserving file permissions. On Linux, install the matching role using a root shell or sudo. The host needs `ip`, `nft` (tested with 1.1.3), TUN and systemd.
+
+```bash
+# CLIENT
+sudo perekatd install --config nodes/client/client.json
+
+# SERVER
+sudo perekatd install --config nodes/server/server.json
+
+sudo /etc/perekat/installed/perekatd status --config /etc/perekat/installed/node.json
+```
+
+Installation copies the executable and referenced files under `/etc/perekat/installed`, enables IPv4 forwarding and starts one `perekat.service`. Edit the installed `node.json` and restart that unit to apply changes. The generated client forwards its LAN through the tunnel, bypasses the server IP and exposes loopback SOCKS5 CONNECT on 1081 (WAN) and 1082 (tunnel). A SOCKS domain request uses the resolver configured for that exit. Numeric IPv4 targets work without DNS.
+
+### Split routing and DNS
+
+Merge the following fields into the generated client configuration. Supply your own resolver addresses and LAN listen IP. Each line of `direct-v4.txt` contains an IPv4 CIDR, such as an exported GeoIP or game-network prefix. Inline prefixes go in `direct_cidrs`. All fields inside `routing` are optional.
+
+```json
+{
+  "dns": {
+    "listen": "192.168.10.1:53",
+    "trusted_clients": ["192.168.10.0/24"],
+    "upstream": "10.77.0.2:5300"
+  },
+  "routing": {
+    "direct_cidr_files": ["direct-v4.txt"],
+    "direct_domains": ["direct.example"],
+    "tunnel_domains": ["private.direct.example"],
+    "direct_dns": {
+      "upstream": "192.0.2.53:443",
+      "doh": {"hostname": "dns.example", "ca_file": "resolver-ca.pem"}
+    },
+    "direct_gateway": "192.168.10.254",
+    "quic_queue": 51421
+  }
+}
+```
+
+The primary DNS upstream uses the tunnel. The direct upstream uses the WAN. Both support UDP with TCP fallback or HTTPS POST to `/dns-query` with HTTP/2 or HTTP/1.1 negotiated over TLS. Point LAN clients at the listen address. DNS A records reached through the answer’s CNAME chain update per-client nft sets before the reply. The longest matching domain suffix wins, with tunnel priority on a tie. Set `suppress_ipv6_hints` to false to forward AAAA, SVCB and HTTPS queries.
+
+Direct CIDRs and learned addresses use kernel forwarding. On previously unclassified destinations, Split-TCP checks TLS SNI on TCP/443 and `quic_queue` enables QUIC Initial classification on UDP/443. An unavailable name takes the tunnel. The optional `direct_gateway` is a spare LAN address on a managed macvlan with its own MAC and ARP settings. Reserve that address on the LAN. The generated server learns its GRE peer from authenticated QUIC/TLS carrier observations. GRE data requires IP protocol 47 along the path.
+
+The managed client reserves marks `0x504b01` and `0x504b02`, filters forwarded IPv6, and blocks `198.18.0.0/15` except for an explicit server endpoint. Its blackhole route survives an unclean exit. SIGTERM releases the owned rules and restores the ARP settings. The status output includes snapshot age, carrier peers, DNS and SOCKS listener addresses.
+
+## Manual deployment
 
 Ready-to-use configuration templates and hardened `systemd` units are located in [`deploy/`](deploy/).
 

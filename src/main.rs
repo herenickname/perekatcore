@@ -24,6 +24,14 @@ mod pressure;
 #[cfg(any(target_os = "linux", test))]
 mod probe_repair;
 mod receipt;
+mod routing;
+mod setup;
+#[cfg(target_os = "linux")]
+mod proxy;
+#[cfg(target_os = "linux")]
+mod quic_queue;
+#[cfg(target_os = "linux")]
+mod quic_sni;
 #[cfg(any(test, target_os = "linux"))]
 mod scheduler;
 #[cfg(any(target_os = "linux", test))]
@@ -105,17 +113,22 @@ fn keygen(path: &Path) -> Result<()> {
 fn command() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.as_slice() == ["--help"] || args.as_slice() == ["-h"] {
-        println!("perekatd keygen --out FILE\nperekatd public-key --private FILE\nperekatd check-config --config FILE\nperekatd run --config FILE");
+        println!("{}\nperekatd keygen --out FILE\nperekatd public-key --private FILE\nperekatd check-config --config FILE\nperekatd run --config FILE", setup::USAGE);
         return Ok(());
     }
     if args.as_slice() == ["--version"] {
         println!("perekatd {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    if args.first().is_some_and(|s| s == "init") {
+        return setup::init(&args[1..]);
+    }
     let [cmd, flag, path] = args.as_slice() else {
-        return Err("usage: perekatd keygen --out FILE | public-key --private FILE | check-config --config FILE | run --config FILE".into());
+        return Err("use perekatd --help for available commands".into());
     };
     match (cmd.as_str(), flag.as_str()) {
+        ("install", "--config") => setup::install(Path::new(path)),
+        ("status", "--config") => setup::status(Path::new(path)),
         ("keygen", "--out") => keygen(Path::new(path)),
         ("public-key", "--private") => {
             println!("{}", hex::encode(identity(Path::new(path))?.public_key()));
@@ -123,6 +136,9 @@ fn command() -> Result<()> {
         }
         ("check-config", "--config") => {
             let config = Config::load(Path::new(path))?;
+            for dns in config.dns.iter().chain(config.routing.iter().filter_map(|r| r.direct_dns.as_ref())) {
+                dns.check_upstream()?;
+            }
             let own = identity(&config.private_key_file)?;
             if own.public_key() == config.key()? {
                 return Err("peer key equals the local identity".into());

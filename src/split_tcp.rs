@@ -202,6 +202,7 @@ impl SplitTcpWorker {
         cfg: &Config,
         split_cfg: &SplitTcpConfig,
         shared_paths: Arc<SharedPathTable>,
+        routing: Option<Arc<crate::routing::Policy>>,
     ) -> io::Result<(Self, RingEndpoint)> {
         let wake = Arc::new(NotifyWaker::new());
         let (engine_ring, peer_ring) =
@@ -233,6 +234,9 @@ impl SplitTcpWorker {
         };
 
         let (stop, cancelled) = oneshot::channel();
+        let routing = routing
+            .map(|policy| Ok::<_, io::Error>((policy, crate::proxy::Egress::new(cfg)?)))
+            .transpose()?;
         let cfg_clone = clone_runtime_config(cfg);
         let split_clone = split_cfg.clone();
         let paths_clone = shared_paths.clone();
@@ -251,6 +255,7 @@ impl SplitTcpWorker {
                         cfg_clone,
                         split_clone,
                         listener_opt,
+                        routing,
                         egress_info,
                         peer_ring,
                         wake,
@@ -1663,6 +1668,7 @@ async fn run_local(
     acl: RuntimeAcl,
     split_cfg: SplitTcpConfig,
     std_listener: Option<std::net::TcpListener>,
+    routing: Option<(Arc<crate::routing::Policy>, crate::proxy::Egress)>,
     egress_info: Option<(String, Ipv4Addr, u32)>,
     bridge: PeerRingEndpoint,
     wake: Arc<NotifyWaker>,
@@ -1697,7 +1703,7 @@ async fn run_local(
         if let Ok(listener) = TcpListener::from_std(std_l) {
             let accept_core = core.clone();
             tokio::task::spawn_local(async move {
-                client_accept_loop(accept_core, listener).await;
+                client_accept_loop(accept_core, listener, routing).await;
             });
         }
     }
@@ -1742,51 +1748,81 @@ async fn run_local(
     core.borrow_mut().refresh_stats();
 }
 
-async fn client_accept_loop(core: Rc<RefCell<MuxCore>>, listener: TcpListener) {
-    loop {
-        let Ok((stream, _peer)) = listener.accept().await else {
-            break;
-        };
-        let raw_fd = stream.as_raw_fd();
-        let Some((dst_ip, dst_port)) = original_dst(raw_fd) else {
+async fn client_accept_loop(
+    core: Rc<RefCell<MuxCore>>,
+    listener: TcpListener,
+    routing: Option<(Arc<crate::routing::Policy>, crate::proxy::Egress)>,
+) {
+    let slots = Arc::new(tokio::sync::Semaphore::new(512));
+    while let Ok((mut stream, peer)) = listener.accept().await {
+        let Some((dst_ip, dst_port)) = original_dst(stream.as_raw_fd()) else {
             continue;
         };
-        let (allowed, split_cfg, stream_id, entry) = {
-            let mut c = core.borrow_mut();
-            if !c.acl.allowed_service_ip(dst_ip) {
-                continue;
-            }
-            configure_tcp_fd(raw_fd, &c.split_cfg, false);
-            let sid = c.alloc_stream_id();
-            let tcp_rc = Rc::new(stream);
-            let now = Instant::now();
-            let rwnd = c.split_cfg.max_stream_window_bytes as u32;
-            let entry = Rc::new(RefCell::new(StreamEntry::new(
-                sid,
-                Some(tcp_rc),
-                StreamState::Opening,
-                Some((dst_ip, dst_port)),
-                rwnd,
-                rwnd,
-                now,
-            )));
-            c.streams.insert(sid, entry.clone());
-            c.counters.total_streams += 1;
-            let mut buf = [0u8; 32];
-            if let Some(n) = encode_open(&mut buf, sid, dst_ip, dst_port, rwnd) {
-                let p = c.best_control_path();
-                c.queue_ctrl(p, buf[..n].to_vec());
-            }
-            entry.borrow_mut().open_attempts = 1;
-            entry.borrow_mut().next_open_retry = now + OPEN_RETRY_INTERVAL;
-            (true, c.split_cfg.clone(), sid, entry)
-        };
-        if allowed {
-            let core_c = core.clone();
-            tokio::task::spawn_local(async move {
-                drive_stream_io(core_c, entry, stream_id, split_cfg).await;
-            });
+        if !core.borrow().acl.allowed_service_ip(dst_ip) {
+            continue;
         }
+        let Some((policy, egress)) = routing.as_ref() else {
+            open_split(core.clone(), stream, dst_ip, dst_port);
+            continue;
+        };
+        let Ok(slot) = slots.clone().try_acquire_owned() else {
+            continue;
+        };
+        let (core, policy, egress) = (core.clone(), policy.clone(), egress.clone());
+        tokio::task::spawn_local(async move {
+            let _slot = slot;
+            let hint = matches!(peer.ip(),std::net::IpAddr::V4(client) if policy.direct_hint(client,dst_ip));
+            if hint
+                || (dst_port == 443
+                    && !policy.config.direct_domains.is_empty()
+                    && crate::proxy::direct_tls(&stream, &policy).await)
+            {
+                if let Ok(mut out) = egress
+                    .connect(true, SocketAddr::new(dst_ip.into(), dst_port))
+                    .await
+                {
+                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut out).await;
+                }
+            } else {
+                open_split(core, stream, dst_ip, dst_port);
+            }
+        });
+    }
+}
+fn open_split(core: Rc<RefCell<MuxCore>>, stream: TcpStream, dst_ip: Ipv4Addr, dst_port: u16) {
+    let raw_fd = stream.as_raw_fd();
+    let (allowed, split_cfg, stream_id, entry) = {
+        let mut c = core.borrow_mut();
+        configure_tcp_fd(raw_fd, &c.split_cfg, false);
+        let sid = c.alloc_stream_id();
+        let tcp_rc = Rc::new(stream);
+        let now = Instant::now();
+        let rwnd = c.split_cfg.max_stream_window_bytes as u32;
+        let entry = Rc::new(RefCell::new(StreamEntry::new(
+            sid,
+            Some(tcp_rc),
+            StreamState::Opening,
+            Some((dst_ip, dst_port)),
+            rwnd,
+            rwnd,
+            now,
+        )));
+        c.streams.insert(sid, entry.clone());
+        c.counters.total_streams += 1;
+        let mut buf = [0u8; 32];
+        if let Some(n) = encode_open(&mut buf, sid, dst_ip, dst_port, rwnd) {
+            let p = c.best_control_path();
+            c.queue_ctrl(p, buf[..n].to_vec());
+        }
+        entry.borrow_mut().open_attempts = 1;
+        entry.borrow_mut().next_open_retry = now + OPEN_RETRY_INTERVAL;
+        (true, c.split_cfg.clone(), sid, entry)
+    };
+    if allowed {
+        let core_c = core.clone();
+        tokio::task::spawn_local(async move {
+            drive_stream_io(core_c, entry, stream_id, split_cfg).await;
+        });
     }
 }
 

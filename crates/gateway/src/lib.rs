@@ -147,3 +147,25 @@ mod tests {
         assert!(serde_json::from_str::<GatewayConfig>(r#"{"mode":"server","egress_interface":"wan0","egress_source_ip":"192.0.2.1","lan_interface":"bad"}"#).is_err());
     }
 }
+
+/// Reserved packet/connection marks for managed client routing.
+pub const DIRECT: u32 = 0x504b01;
+pub const TUNNEL: u32 = 0x504b02;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientPolicy {
+    pub direct: Vec<Ipv4Net>,
+    pub peers: Vec<Ipv4Addr>,
+    pub quic_queue: Option<u16>,
+    #[serde(default)]
+    pub split_port: Option<u16>,
+    pub direct_gateway: Option<Ipv4Addr>,
+}
+pub fn policy_table(tun: &str) -> String {
+    let mut name = String::from("pkgw_");
+    use std::fmt::Write;
+    for byte in tun.bytes() {
+        write!(name, "{byte:02x}").unwrap();
+    }
+    name
+}

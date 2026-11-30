@@ -57,6 +57,7 @@ pub struct Status {
     pub generation: u64,
     pub wan_local: Option<SocketAddr>,
     pub wan_peer: Option<SocketAddr>,
+    pub(crate) peer_since: Option<std::time::Instant>,
     pub negotiated_alpn: Option<String>,
     /// Counted once rustls ciphertext was accepted by the local TCP socket.
     pub tx_records: u64,
@@ -523,6 +524,19 @@ impl Carrier {
     }
     pub fn total_tx_depth(&self) -> usize {
         self.tx_rings.iter().map(|r| r.tx_depth()).sum()
+    }
+    pub fn authenticated_peer(&self) -> Option<(std::time::Instant, SocketAddr)> {
+        self.statuses
+            .iter()
+            .filter_map(|st| {
+                let s = st.lock().unwrap_or_else(|e| e.into_inner());
+                if s.online {
+                    Some((s.peer_since?, s.wan_peer?))
+                } else {
+                    None
+                }
+            })
+            .max_by_key(|(at, _)| *at)
     }
     pub fn status(&self) -> Status {
         let mut out = Status::default();

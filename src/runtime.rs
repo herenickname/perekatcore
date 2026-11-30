@@ -494,6 +494,7 @@ struct Engine {
     cfg: Config,
     split_tcp: Option<SplitTcpRuntime>,
     // Drop forwarding state while the owned TUN still exists.
+    routing: Option<Arc<crate::routing::Policy>>,
     gateway: Option<perekat_gateway::Gateway>,
     tun: Tun,
     links: LinkMonitor,
@@ -511,6 +512,7 @@ struct Engine {
     rekey_requested: bool,
     next_probe: Instant,
     next_stats: Instant,
+    gre_observation: Option<Instant>,
     pmtu_feedback_window: Instant,
     pmtu_feedback_count: u8,
     fast_roaming: bool,
@@ -600,8 +602,12 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
                 )
             }
             Transport::Gre => {
-                let (SocketAddr::V4(local), Some(SocketAddr::V4(remote))) = (path.local, path.peer)
-                else {
+                let (SocketAddr::V4(local), std::net::IpAddr::V4(remote)) = (
+                    path.local,
+                    path.peer
+                        .map(|addr| addr.ip())
+                        .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into()),
+                ) else {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         "GRE requires a fixed IPv4 pair",
@@ -610,7 +616,7 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
                 };
                 let index = physical_ifindex
                     .ok_or_else(|| io::Error::from(io::ErrorKind::AddrNotAvailable))?;
-                if !gre_bindings.insert((*local.ip(), *remote.ip(), index)) {
+                if !gre_bindings.insert((*local.ip(), remote, index)) {
                     return Err(io::Error::new(
                         io::ErrorKind::AddrInUse,
                         "duplicate GRE IPv4 pair on resolved interface",
@@ -620,7 +626,11 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
                 let key_path = path.gre_key_file.as_ref().expect("validated GRE key path");
                 let key = crate::gre_key(key_path, &identity)?;
                 let gre = GreSocket::bind_sealed(
-                    *local.ip(), *remote.ip(), index, &key, cfg.role == Role::Client,
+                    *local.ip(),
+                    remote,
+                    index,
+                    &key,
+                    cfg.role == Role::Client,
                 )?;
                 let buffers = gre.buffers();
                 (
@@ -682,12 +692,13 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
         .gateway
         .as_ref()
         .map(|gw| {
-            perekat_gateway::Gateway::apply_on_link(
+            perekat_gateway::Gateway::apply_policy(
                 gw,
                 tun.name(),
                 tun.ifindex(),
                 cfg.tun.local,
                 cfg.tun.peer,
+                crate::routing::kernel_policy(&cfg)?,
             )
         })
         .transpose()?;
@@ -703,10 +714,19 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
             cfg.traffic.hybrid_enabled(),
         ))
     });
+    let routing = cfg
+        .routing
+        .clone()
+        .map(|r| crate::routing::Policy::new(r, &cfg.tun.name).map(Arc::new))
+        .transpose()?;
     let split_tcp = if let Some(st_cfg) = cfg.split_tcp.as_ref().filter(|s| s.enabled) {
         let shared_paths = Arc::new(crate::split_tcp::SharedPathTable::new(cfg.paths.len()));
-        let (worker, ring) =
-            crate::split_tcp::SplitTcpWorker::start(&cfg, st_cfg, shared_paths.clone())?;
+        let (worker, ring) = crate::split_tcp::SplitTcpWorker::start(
+            &cfg,
+            st_cfg,
+            shared_paths.clone(),
+            routing.clone(),
+        )?;
         let nft =
             crate::split_tcp_nft::SplitTcpNft::new(&cfg, st_cfg.listen_port, st_cfg.install_nft);
         Some(SplitTcpRuntime {
@@ -731,6 +751,7 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
         arq,
         fec,
         cfg,
+        routing,
         split_tcp,
         gateway,
         tun,
@@ -753,6 +774,7 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
         rekey_requested: false,
         next_probe: now,
         next_stats: now,
+        gre_observation: None,
         pmtu_feedback_window: now,
         pmtu_feedback_count: 0,
         fast_roaming,
@@ -1303,6 +1325,51 @@ impl Engine {
         Ok(())
     }
 
+    fn sync_gre_peers(&mut self, now: Instant) -> Result<()> {
+        if !self.cfg.paths.iter().any(|p| p.gre_autopeer) {
+            return Ok(());
+        }
+        let observation = self
+            .carrier_ids
+            .iter()
+            .filter_map(|&id| match self.sockets[id].carrier.as_ref()? {
+                CarrierLink::Tls(c) => c.carrier.authenticated_peer(),
+                CarrierLink::Quic(c) => c.authenticated_peer(),
+            })
+            .max_by_key(|(when, _)| *when);
+        let Some((at, SocketAddr::V4(addr))) = observation else {
+            return Ok(());
+        };
+        if self.gre_observation.is_some_and(|last| at <= last) {
+            return Ok(());
+        }
+        let ip = *addr.ip();
+        let remote = SocketAddr::new(ip.into(), 0);
+        for (i, (cfg, path)) in self.cfg.paths.iter().zip(&mut self.sockets).enumerate() {
+            if !cfg.gre_autopeer || path.binding.remote() == Some(remote) {
+                continue;
+            }
+            let PathIo::Gre(gre) = &mut path.socket else {
+                continue;
+            };
+            if let Err(e) = gre.reconnect(ip) {
+                eprintln!("GRE autopeer {}: {e}", cfg.name);
+                return Ok(());
+            }
+            path.binding = Binding::new(Some(remote), now);
+            path.receipts = Receipts::default();
+            path.compact = Default::default();
+            path.health_peer = None;
+            path.health_sends = Default::default();
+            if let Some(key) = self.policy.key(i as PathId) {
+                self.policy
+                    .reset_path(key, cfg.policy_ceiling(self.cfg.overhead()))?;
+            }
+            self.next_stats = now;
+        }
+        self.gre_observation = Some(at);
+        Ok(())
+    }
     fn tick(&mut self, now: Instant, plain: &mut [u8], wire: &mut [u8]) -> Result<()> {
         if self
             .prev_session
@@ -1325,6 +1392,7 @@ impl Engine {
         self.handshake_tick(now, wire)?;
         let periodic = now >= self.next_probe;
         if periodic {
+            self.sync_gre_peers(now)?;
             self.next_probe = now + PROBE_INTERVAL;
             self.policy.expire(now);
             if self.session.is_some() {
@@ -4099,7 +4167,7 @@ impl Engine {
         let tun_gso=self.tun.gso_stats().map(|s|serde_json::json!({"read_calls":s.read_calls,"ignored_ipv6":s.ignored_ipv6,"records":s.records,"aggregates":s.aggregates,"segments":s.segments,"ordinary":s.ordinary,"partial_completed":s.partial_completed,"partial_noncanonical":s.partial_noncanonical,"transport_checksums":s.partial_completed+s.segments,"ipv4_checksums":s.segments,"rejected":s.rejected}));
         let tcp_affinities = self.cfg.traffic.flow_affinity_receipts
             .then(|| self.flow_affinity.receipts(now).collect::<Vec<_>>());
-        let value = serde_json::json!({"tcp_affinities":tcp_affinities,"split_tcp":self.split_tcp.as_ref().map(|s|&s.stats_cached),"pressure_copy":self.pressure.stats,"migration":self.migration.as_ref().map(|m|&m.stats),"arq":arq,"tun_gso":tun_gso,"tun_gro":self.gro.as_ref().map(|g|&g.stats),"running":running,"authenticated":self.session.is_some(),"generation":self.generation,"tun_mtu":self.tun.mtu(),
+        let value = serde_json::json!({"dns_listen":self.cfg.dns.as_ref().map(|d|d.listen),"socks_direct":self.cfg.socks.as_ref().and_then(|s|s.direct),"socks_tunnel":self.cfg.socks.as_ref().and_then(|s|s.tunnel),"policy_table":self.routing.as_ref().map(|_|perekat_gateway::policy_table(&self.cfg.tun.name)),"tcp_affinities":tcp_affinities,"split_tcp":self.split_tcp.as_ref().map(|s|&s.stats_cached),"pressure_copy":self.pressure.stats,"migration":self.migration.as_ref().map(|m|&m.stats),"arq":arq,"tun_gso":tun_gso,"tun_gro":self.gro.as_ref().map(|g|&g.stats),"running":running,"authenticated":self.session.is_some(),"generation":self.generation,"tun_mtu":self.tun.mtu(),
             "bulk_path":bulk,"realtime_path":realtime,"fast_switches":self.policy.fast_switches(),"shared_fast_path":self.shared_path,"fec":self.fec.as_ref().map(|f|&f.stats),"paths":paths,"counters":self.counters});
         write_atomic(self.cfg.stats_file.as_ref().unwrap(), &value)
     }
@@ -4130,16 +4198,44 @@ fn write_atomic(path: &Path, value: &serde_json::Value) -> Result<()> {
 }
 
 pub fn run(cfg: Config, identity: Identity) -> Result<()> {
+    let stop = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(libc::SIGTERM, Arc::clone(&stop))?;
+    signal_hook::flag::register(libc::SIGINT, Arc::clone(&stop))?;
     let mut e = new_engine(cfg, identity)?;
+    let _socks = crate::proxy::Socks::start(&e.cfg)?;
+    let mut queue = e
+        .routing
+        .as_ref()
+        .map(crate::quic_queue::Worker::start)
+        .transpose()?
+        .flatten();
+    let mut queue_retry = Instant::now();
     let mut dns = e
         .cfg
         .dns
         .as_ref()
-        .map(perekat_dns::DnsForwarder::start)
+        .map(|cfg| {
+            if let Some(policy) = &e.routing {
+                let mut tunneled = cfg.clone();
+                tunneled.interface = Some(e.cfg.tun.name.clone());
+                tunneled.mark = Some(perekat_gateway::TUNNEL);
+                let mut direct = policy.config.direct_dns.clone();
+                if let Some(d) = &mut direct {
+                    d.mark = None;
+                    if d.interface.is_none() {
+                        d.interface = Some(crate::proxy::Egress::new(&e.cfg)?.wan);
+                    }
+                }
+                perekat_dns::DnsForwarder::start_with_policy(
+                    &tunneled,
+                    direct.as_ref(),
+                    policy.clone(),
+                )
+            } else {
+                perekat_dns::DnsForwarder::start(cfg)
+            }
+        })
         .transpose()?;
-    let stop = Arc::new(AtomicBool::new(false));
-    signal_hook::flag::register(libc::SIGTERM, Arc::clone(&stop))?;
-    signal_hook::flag::register(libc::SIGINT, Arc::clone(&stop))?;
     // Peer -> local can have a larger PMTU than local -> peer. Preserve the
     // scalar reader's entire protocol range, including unauthenticated hello.
     // One shared slab costs 8 * 65,507 bytes, independent of the path count.
@@ -4185,7 +4281,25 @@ pub fn run(cfg: Config, identity: Identity) -> Result<()> {
     let split_slot = has_split.then_some(1usize);
     let sock_offset = 1 + usize::from(has_split);
     let n = sock_offset + e.sockets.len() + 1;
+    if let Some(socket) = std::env::var_os("NOTIFY_SOCKET") {
+        use std::os::{linux::net::SocketAddrExt, unix::{ffi::OsStrExt, net::{SocketAddr, UnixDatagram}}};
+        let addr = match socket.as_bytes().strip_prefix(b"@") {
+            Some(name) => SocketAddr::from_abstract_name(name)?,
+            None => SocketAddr::from_pathname(socket)?,
+        };
+        e.write_stats(Instant::now(), true)?;
+        UnixDatagram::unbound()?.send_to_addr(b"READY=1", &addr)?;
+    }
     while !stop.load(Ordering::Relaxed) {
+        if queue.as_ref().is_some_and(|q| q.finished()) && Instant::now() >= queue_retry {
+            if let Some(policy) = &e.routing {
+                match crate::quic_queue::Worker::start(policy) {
+                    Ok(worker) => queue = worker,
+                    Err(err) => eprintln!("retrying QUIC classifier: {err}"),
+                }
+            }
+            queue_retry = Instant::now() + Duration::from_secs(1);
+        }
         let now = Instant::now();
         e.tick(now, &mut plain, &mut out)?;
         let pending_tun = e.tun.gso_pending();

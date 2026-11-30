@@ -76,10 +76,12 @@ impl GreSocket {
             // SAFETY: with_address supplies a live initialized IPv4 sockaddr.
             checked(unsafe { libc::bind(raw, addr, len) }).map(|_| ())
         })?;
-        with_address(SocketAddr::new(peer.into(), 0), None, |addr, len| {
-            // SAFETY: the connected destination contains the pinned peer address.
-            checked(unsafe { libc::connect(raw, addr, len) }).map(|_| ())
-        })?;
+        if !peer.is_unspecified() {
+            with_address(SocketAddr::new(peer.into(), 0), None, |addr, len| {
+                // SAFETY: the connected destination contains the pinned peer address.
+                checked(unsafe { libc::connect(raw, addr, len) }).map(|_| ())
+            })?;
+        }
         let buffers = SocketBuffers {
             recv_buffer: int_option(raw, libc::SOL_SOCKET, libc::SO_RCVBUF)? as usize,
             send_buffer: int_option(raw, libc::SOL_SOCKET, libc::SO_SNDBUF)? as usize,
@@ -107,6 +109,19 @@ impl GreSocket {
             tx: Mutex::new(SealBatch::default()),
         });
         Ok(socket)
+    }
+
+    /// Reconnect the same raw socket after the carrier authenticates the new WAN endpoint.
+    pub fn reconnect(&mut self, peer: Ipv4Addr) -> io::Result<()> {
+        if peer == self.local || peer.is_unspecified() || peer.is_multicast() || peer.is_broadcast()
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        with_address(SocketAddr::new(peer.into(), 0), None, |addr, len| {
+            checked(unsafe { libc::connect(self.fd.as_raw_fd(), addr, len) }).map(|_| ())
+        })?;
+        self.peer = peer;
+        Ok(())
     }
 
     pub fn buffers(&self) -> SocketBuffers {

@@ -34,54 +34,93 @@ fn invalid(error: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, error.to_string())
 }
 
-fn certs(path: &Path) -> io::Result<Vec<CertificateDer<'static>>> {
-    let mut reader = BufReader::new(File::open(path)?);
-    let chain: Vec<_> = rustls_pemfile::certs(&mut reader).collect::<Result<_, _>>()?;
-    if chain.is_empty() {
-        return Err(invalid("empty PEM certificate file"));
-    }
-    Ok(chain)
+/// The PEM chain and private key are shared by this node's TLS and QUIC paths.
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmbeddedIdentity {
+    pub ca: String,
+    pub certificate: String,
+    pub private_key: String,
+    pub peer_certificate: String,
 }
 
-struct Material {
-    roots: Arc<RootCertStore>,
-    chain: Vec<CertificateDer<'static>>,
-    key: PrivateKeyDer<'static>,
-    peer: CertificateDer<'static>,
+impl Drop for EmbeddedIdentity {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.private_key);
+    }
 }
 
-impl Identity {
-    fn load(&self, alpns: &[Vec<u8>]) -> io::Result<Material> {
-        if alpns.is_empty()
-            || alpns.len() > 8
-            || alpns.iter().any(|a| a.is_empty() || a.len() > 255)
-        {
-            return Err(invalid("invalid ALPN list"));
-        }
-        let mut roots = RootCertStore::empty();
-        for ca in certs(&self.ca_file)? {
-            roots.add(ca).map_err(invalid)?;
-        }
-        let mut peer = certs(&self.peer_cert_file)?.into_iter();
-        let pin = peer.next().expect("nonempty PEM");
-        if peer.next().is_some() {
-            return Err(invalid(
-                "peer_cert_file must contain exactly one leaf certificate",
-            ));
-        }
-        let chain = certs(&self.cert_file)?;
-        if chain[0] == pin {
-            return Err(invalid("local and peer certificates must be distinct"));
-        }
-        let key = rustls_pemfile::private_key(&mut BufReader::new(File::open(&self.key_file)?))?
-            .ok_or_else(|| invalid("missing PEM private key"))?;
-        Ok(Material {
-            roots: Arc::new(roots),
-            chain,
-            key,
-            peer: pin,
-        })
+pub struct Material {
+    pub roots: RootCertStore,
+    pub chain: Vec<CertificateDer<'static>>,
+    pub key: PrivateKeyDer<'static>,
+    pub peer: CertificateDer<'static>,
+}
+
+pub trait PeerCredentials {
+    fn material(&self) -> io::Result<Material>;
+}
+
+fn read_material(
+    mut ca: impl io::BufRead,
+    mut cert: impl io::BufRead,
+    mut key: impl io::BufRead,
+    mut peer: impl io::BufRead,
+) -> io::Result<Material> {
+    let mut roots = RootCertStore::empty();
+    for cert in rustls_pemfile::certs(&mut ca) {
+        roots.add(cert?).map_err(invalid)?;
     }
+    if roots.is_empty() {
+        return Err(invalid("empty CA certificates"));
+    }
+    let peer_chain = rustls_pemfile::certs(&mut peer).collect::<io::Result<Vec<_>>>()?;
+    let [peer]: [_; 1] = peer_chain
+        .try_into()
+        .map_err(|_| invalid("expected exactly one peer certificate"))?;
+    let chain = rustls_pemfile::certs(&mut cert).collect::<io::Result<Vec<_>>>()?;
+    let local = chain
+        .first()
+        .ok_or_else(|| invalid("empty local certificate chain"))?;
+    if local == &peer {
+        return Err(invalid("local and peer certificates must be distinct"));
+    }
+    let key =
+        rustls_pemfile::private_key(&mut key)?.ok_or_else(|| invalid("missing PEM private key"))?;
+    Ok(Material {
+        roots,
+        chain,
+        key,
+        peer,
+    })
+}
+
+impl PeerCredentials for Identity {
+    fn material(&self) -> io::Result<Material> {
+        let open = |path: &Path| File::open(path).map(BufReader::new);
+        read_material(
+            open(&self.ca_file)?,
+            open(&self.cert_file)?,
+            open(&self.key_file)?,
+            open(&self.peer_cert_file)?,
+        )
+    }
+}
+impl PeerCredentials for EmbeddedIdentity {
+    fn material(&self) -> io::Result<Material> {
+        read_material(
+            self.ca.as_bytes(),
+            self.certificate.as_bytes(),
+            self.private_key.as_bytes(),
+            self.peer_certificate.as_bytes(),
+        )
+    }
+}
+fn load(id: &dyn PeerCredentials, alpns: &[Vec<u8>]) -> io::Result<Material> {
+    if alpns.is_empty() || alpns.len() > 8 || alpns.iter().any(|a| a.is_empty() || a.len() > 255) {
+        return Err(invalid("invalid ALPN list"));
+    }
+    id.material()
 }
 
 fn check_leaf(cert: &CertificateDer<'_>, pin: &CertificateDer<'_>) -> Result<(), Error> {
@@ -178,12 +217,16 @@ pub fn client_tls(id: &Identity, alpn: &[u8]) -> io::Result<rustls::ClientConfig
     client_tls_alpns(id, &[alpn.to_vec()])
 }
 
-pub fn client_tls_alpns(id: &Identity, alpns: &[Vec<u8>]) -> io::Result<rustls::ClientConfig> {
-    let material = id.load(alpns)?;
+pub fn client_tls_alpns(
+    id: &dyn PeerCredentials,
+    alpns: &[Vec<u8>],
+) -> io::Result<rustls::ClientConfig> {
+    let material = load(id, alpns)?;
     let provider = Arc::new(default_provider());
-    let pkix = WebPkiServerVerifier::builder_with_provider(material.roots, provider.clone())
-        .build()
-        .map_err(invalid)?;
+    let pkix =
+        WebPkiServerVerifier::builder_with_provider(Arc::new(material.roots), provider.clone())
+            .build()
+            .map_err(invalid)?;
     let verifier = PeerServer {
         pkix,
         pin: material.peer,
@@ -205,12 +248,16 @@ pub fn server_tls(id: &Identity, alpn: &[u8]) -> io::Result<rustls::ServerConfig
     server_tls_alpns(id, &[alpn.to_vec()])
 }
 
-pub fn server_tls_alpns(id: &Identity, alpns: &[Vec<u8>]) -> io::Result<rustls::ServerConfig> {
-    let material = id.load(alpns)?;
+pub fn server_tls_alpns(
+    id: &dyn PeerCredentials,
+    alpns: &[Vec<u8>],
+) -> io::Result<rustls::ServerConfig> {
+    let material = load(id, alpns)?;
     let provider = Arc::new(default_provider());
-    let pkix = WebPkiClientVerifier::builder_with_provider(material.roots, provider.clone())
-        .build()
-        .map_err(invalid)?;
+    let pkix =
+        WebPkiClientVerifier::builder_with_provider(Arc::new(material.roots), provider.clone())
+            .build()
+            .map_err(invalid)?;
     let verifier = PeerClient {
         pkix,
         pin: material.peer,

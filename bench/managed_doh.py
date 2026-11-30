@@ -1,5 +1,7 @@
 """Local DNS-over-HTTPS origin used by test_managed.py (python3-h2 for HTTP/2)."""
 
+import json
+import tempfile
 import socket
 import ssl
 import sys
@@ -55,9 +57,15 @@ def serve(sock, protocol, ip):
 
 
 if __name__ == "__main__":
-    certs, protocol, ip = sys.argv[1:]
+    config, protocol, ip = sys.argv[1:]
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain(Path(certs) / "node.crt", Path(certs) / "node.pem")
+    tls = json.loads(Path(config).read_text())["identity"]["tls"]
+    # Python's test HTTPS origin accepts filesystem names for its server key.
+    with tempfile.TemporaryDirectory() as folder:
+        cert, key = Path(folder) / "node.crt", Path(folder) / "node.key"
+        cert.write_text(tls["certificate"])
+        key.write_text(tls["private_key"])
+        ctx.load_cert_chain(cert, key)
     ctx.set_alpn_protocols([protocol])
     with socket.create_server(("", 8443)) as listener:
         while True:

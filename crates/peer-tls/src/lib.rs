@@ -1,6 +1,9 @@
 //! Mutually authenticated TLS 1.3 connections between the configured pair.
 mod identity;
-pub use identity::{client_tls, client_tls_alpns, server_tls, server_tls_alpns, Identity};
+pub use identity::{
+    client_tls, client_tls_alpns, server_tls, server_tls_alpns, EmbeddedIdentity, Identity,
+    Material, PeerCredentials,
+};
 use rustls::{pki_types::ServerName, ProtocolVersion};
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{

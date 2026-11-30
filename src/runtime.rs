@@ -571,8 +571,12 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
                 )
             }
             Transport::Tls => {
-                let (link, ring) =
-                    crate::tls_path::TlsLink::start(path, cfg.role, cfg.overhead())?;
+                let (link, ring) = crate::tls_path::TlsLink::start(
+                    path,
+                    cfg.role,
+                    cfg.overhead(),
+                    cfg.embedded_tls(),
+                )?;
                 let local = link.carrier.local_addr();
                 let buffers = SocketBuffers {
                     recv_buffer: 4 << 20,
@@ -587,7 +591,8 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
                 )
             }
             Transport::Quic => {
-                let (link, ring) = crate::quic_path::QuicLink::start(path, cfg.role)?;
+                let (link, ring) =
+                    crate::quic_path::QuicLink::start(path, cfg.role, cfg.embedded_tls())?;
                 let local = link.local_addr();
                 let buffers = SocketBuffers {
                     recv_buffer: 8 << 20,
@@ -623,8 +628,7 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
                     )
                     .into());
                 }
-                let key_path = path.gre_key_file.as_ref().expect("validated GRE key path");
-                let key = crate::gre_key(key_path, &identity)?;
+                let key = cfg.gre_secret(path, &identity)?;
                 let gre = GreSocket::bind_sealed(
                     *local.ip(),
                     remote,
@@ -692,6 +696,10 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
         .gateway
         .as_ref()
         .map(|gw| {
+            let forward = "/proc/sys/net/ipv4/ip_forward";
+            if cfg.enable_ip_forward && fs::read_to_string(forward)?.trim() != "1" {
+                fs::write(forward, "1")?;
+            }
             perekat_gateway::Gateway::apply_policy(
                 gw,
                 tun.name(),

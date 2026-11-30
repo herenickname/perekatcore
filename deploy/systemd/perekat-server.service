@@ -7,7 +7,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStartPre=/usr/local/bin/perekatd check-config --config /etc/perekat/server.json
-ExecStart=/usr/local/bin/perekatd run --config /etc/perekat/server.json
+ExecStart=/usr/local/bin/perekatd --config /etc/perekat/server.json
 Restart=always
 RestartSec=2
 TimeoutStopSec=15

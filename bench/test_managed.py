@@ -97,12 +97,25 @@ def main(binary, work):
         ]
         run(binary, "init", *args)
         assert run(binary, "init", *args, check=False).returncode != 0
+        equal(sorted(f.name for f in out.iterdir()), ["client.json", "server.json"])
         paths = {}
         for node, role in [(lab.CLIENT, "client"), (lab.SERVER, "server")]:
-            path = out / role / (role + ".json")
+            # Each host receives a single file and can choose its name and directory.
+            node_dir = work / role
+            node_dir.mkdir(mode=0o700)
+            path = (out / (role + ".json")).rename(node_dir / "test.json")
+            assert path.stat().st_mode & 0o077 == 0
+            path.chmod(0o644)
+            assert (
+                cmd(
+                    node, binary, "check-config", "--config", path, check=False
+                ).returncode
+                != 0
+            )
+            path.chmod(0o600)
             paths[node] = path
             data = json.loads(path.read_text())
-            data["stats_file"] = str(work / (role + "-stats.json"))
+            assert not Path(data["stats_file"]).is_absolute()
             if node == lab.CLIENT:
                 data["routing"].update(
                     direct_cidrs=[STATIC + "/32"],
@@ -117,12 +130,27 @@ def main(binary, work):
                     "upstream": lab.ORIGIN_IP + ":5354",
                     "trusted_clients": ["192.0.2.0/24"],
                 }
+            if node == lab.CLIENT:
+                data["paths"][1]["tls"]["peer_cert_sha256"] = "11" * 32
+                path.write_text(json.dumps(data))
+                assert (
+                    cmd(
+                        node, binary, "check-config", "--config", path, check=False
+                    ).returncode
+                    != 0
+                )
+                del data["paths"][1]["tls"]["peer_cert_sha256"]
             path.write_text(json.dumps(data))
             cmd(node, binary, "check-config", "--config", path)
-        check("init, portable role credentials, check-config and refusal to overwrite")
+        out.rmdir()
+        check(
+            "two standalone role files, relocation, private permissions and check-config"
+        )
+        for node in paths:
+            cmd(node, "sysctl", "-qw", "net.ipv4.ip_forward=0")
         daemons = []
         for node in [lab.SERVER, lab.CLIENT]:
-            daemons.append(spawn(node, node, binary, "run", "--config", paths[node]))
+            daemons.append(spawn(node, node, binary, "--config", paths[node]))
 
         def state(node):
             return json.loads(
@@ -299,7 +327,7 @@ c=socket.socket(type=socket.SOCK_DGRAM);c.settimeout(4);c.sendto(b,(sys.argv[1],
         )
         cmd(lab.ISP, "conntrack", "-F")
         daemons[1] = spawn(
-            lab.CLIENT, "client-recovered", binary, "run", "--config", paths[lab.CLIENT]
+            lab.CLIENT, "client-recovered", binary, "--config", paths[lab.CLIENT]
         )
         wait_ready()
         end = time.monotonic() + 15
@@ -328,7 +356,7 @@ c=socket.socket(type=socket.SOCK_DGRAM);c.settimeout(4);c.sendto(b,(sys.argv[1],
                 "doh-" + node,
                 "python3",
                 str(Path(__file__).with_name("managed_doh.py")),
-                str(out / "server"),
+                str(paths[lab.SERVER]),
                 alpn,
                 answer,
             )
@@ -339,11 +367,14 @@ c=socket.socket(type=socket.SOCK_DGRAM);c.settimeout(4);c.sendto(b,(sys.argv[1],
         ]:
             d.update(
                 upstream=host + ":8443",
-                doh={"hostname": "perekat.internal", "ca_file": "ca.crt"},
+                doh={
+                    "hostname": "perekat.internal",
+                    "ca_pem": c["identity"]["tls"]["ca"],
+                },
             )
         paths[lab.CLIENT].write_text(json.dumps(c))
         daemons[1] = spawn(
-            lab.CLIENT, "client-doh", binary, "run", "--config", paths[lab.CLIENT]
+            lab.CLIENT, "client-doh", binary, "--config", paths[lab.CLIENT]
         )
         wait_ready()
         equal(dns("app.direct.test", 1), HOST)

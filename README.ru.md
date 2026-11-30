@@ -141,23 +141,27 @@ perekatd init --out nodes \
   --lan-interface lan0 --lan-cidr 192.168.10.0/24 --server-interface eth0
 ```
 
-В каталоге каждой роли лежат её ключ Noise, ключ и сертификат mTLS, сертификат партнёра, общий ключ GRE и один конфиг. Передайте каждому узлу его каталог по защищённому каналу с сохранением прав файлов. На Linux нужны TUN, systemd, `ip` и `nft` (проверено с nftables 1.1.3). Выполните команду для роли этого узла.
+Команда создаёт два самостоятельных файла с правами `0600`. Передайте `nodes/client.json` на шлюз, а `nodes/server.json` на сервер. На каждом узле файл можно назвать `test.json` и запустить рядом с Linux-бинарником.
 
 ```bash
-# CLIENT
-sudo perekatd install --config nodes/client/client.json
-
-# SERVER
-sudo perekatd install --config nodes/server/server.json
-
-sudo /etc/perekat/installed/perekatd status --config /etc/perekat/installed/node.json
+sudo ./perekatd --config test.json
 ```
 
-Установщик копирует бинарник и нужные файлы в `/etc/perekat/installed`, включает IPv4 forwarding и запускает `perekat.service`. Для изменения настроек отредактируйте установленный `node.json` и перезапустите службу. В сгенерированном клиентском конфиге LAN идёт через туннель, адрес сервера доступен напрямую. На loopback порт 1081 даёт SOCKS5 CONNECT через WAN, порт 1082 через туннель. Имена разрешаются через DNS выбранного выхода. Для подключения по IPv4-адресу DNS можно не включать.
+Сначала в JSON идут интерфейс туннеля, транспорты, маршруты и параметры служб. В конце находится `identity` с ключами Noise и GRE и одной парой сертификат/ключ для TLS и QUIC. Сертификат партнёра и CA также включены. Закрытый ключ каждой стороны хранится только в её файле. При переносе сохраните права файла или выполните `chmod 600 test.json`.
+
+Для запуска нужны Linux, TUN, `ip`, `nft` и права на настройку сети. В сгенерированном конфиге `enable_ip_forward` включает IPv4 forwarding в текущем сетевом пространстве имён. Путь к `stats_file` отсчитывается от каталога конфига. На клиенте порт 1081 на loopback даёт SOCKS5 CONNECT через WAN, а порт 1082 через туннель.
+
+```bash
+./perekatd check-config --config test.json
+sudo ./perekatd status --config test.json
+sudo ./perekatd install --config test.json
+```
+
+Последняя команда устанавливает бинарник и конфиг в `/etc/perekat/installed` и запускает `perekat.service`. После установки редактируйте `/etc/perekat/installed/node.json` и перезапускайте службу. Прежняя форма `perekatd run --config FILE` и конфиги с отдельными файлами ключей также поддерживаются.
 
 ### Правила маршрутизации и DNS
 
-Добавьте эти поля в конфиг клиента и подставьте свои адреса резолверов и LAN. В `direct-v4.txt` указывается по одной IPv4-сети в формате CIDR на строку. Сюда можно выгрузить региональные префиксы GeoIP и сети игровых серверов. Небольшой список можно задать прямо в `direct_cidrs`. Все поля внутри `routing` опциональны.
+Добавьте эти поля в конфиг клиента и подставьте свои адреса резолверов и LAN. IPv4-сети задаются в `direct_cidrs`. Если DoH использует частный CA, добавьте его PEM в `doh.ca_pem`. По умолчанию используются системные корневые сертификаты. Все поля внутри `routing` опциональны.
 
 ```json
 {
@@ -167,12 +171,12 @@ sudo /etc/perekat/installed/perekatd status --config /etc/perekat/installed/node
     "upstream": "10.77.0.2:5300"
   },
   "routing": {
-    "direct_cidr_files": ["direct-v4.txt"],
+    "direct_cidrs": ["203.0.113.0/24"],
     "direct_domains": ["direct.example"],
     "tunnel_domains": ["private.direct.example"],
     "direct_dns": {
       "upstream": "192.0.2.53:443",
-      "doh": {"hostname": "dns.example", "ca_file": "resolver-ca.pem"}
+      "doh": {"hostname": "dns.example"}
     },
     "direct_gateway": "192.168.10.254",
     "quic_queue": 51421
@@ -283,5 +287,5 @@ sudo jq '{
 perekatd keygen       --out <FILE>      Создать закрытый 32-байтный ключ X25519 (0600) и вывести hex публичного ключа
 perekatd public-key   --private <FILE>  Вывести 64-символьный hex публичного ключа из существующего файла ключа
 perekatd check-config --config <FILE>   Проверить синтаксис JSON, права ключей, сертификаты TLS/QUIC и привязку сокетов
-perekatd run          --config <FILE>   Запустить демон многопутевого шлюза Perekat
+perekatd              --config <FILE>   Запустить демон многопутевого шлюза Perekat
 ```

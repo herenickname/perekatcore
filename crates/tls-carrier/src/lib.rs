@@ -211,7 +211,10 @@ impl Config {
         Ok(alpns)
     }
 
-    fn load(&self) -> io::Result<(Tls, Vec<Vec<u8>>)> {
+    fn load(
+        &self,
+        embedded: Option<perekat_peer_tls::Material>,
+    ) -> io::Result<(Tls, Vec<Vec<u8>>)> {
         let alpns = self.effective_alpns()?;
         if !(1..=MAX_DATAGRAM).contains(&self.max_record) || !unicast(self.bind.ip()) {
             return Err(invalid(
@@ -244,20 +247,25 @@ impl Config {
         if addr.is_some_and(|ip| !unicast(ip) || ip.is_ipv4() != self.bind.is_ipv4()) {
             return Err(invalid("invalid fixed peer IP address or family"));
         }
-        let mut roots = RootCertStore::empty();
-        for cert in rustls_pemfile::certs(&mut pem(&self.ca_file)?) {
-            roots.add(cert?).map_err(invalid)?;
-        }
-        if roots.is_empty() {
-            return Err(invalid("no trusted CA certificates"));
-        }
-        let certificates =
-            rustls_pemfile::certs(&mut pem(&self.cert_file)?).collect::<io::Result<Vec<_>>>()?;
-        if certificates.is_empty() {
-            return Err(invalid("no local certificate"));
-        }
-        let key = rustls_pemfile::private_key(&mut pem(&self.key_file)?)?
-            .ok_or_else(|| invalid("missing local private key"))?;
+        let (roots, certificates, key) = if let Some(m) = embedded {
+            (m.roots, m.chain, m.key)
+        } else {
+            let mut roots = RootCertStore::empty();
+            for cert in rustls_pemfile::certs(&mut pem(&self.ca_file)?) {
+                roots.add(cert?).map_err(invalid)?;
+            }
+            if roots.is_empty() {
+                return Err(invalid("no trusted CA certificates"));
+            }
+            let certificates = rustls_pemfile::certs(&mut pem(&self.cert_file)?)
+                .collect::<io::Result<Vec<_>>>()?;
+            if certificates.is_empty() {
+                return Err(invalid("no local certificate"));
+            }
+            let key = rustls_pemfile::private_key(&mut pem(&self.key_file)?)?
+                .ok_or_else(|| invalid("missing local private key"))?;
+            (roots, certificates, key)
+        };
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         match &self.mode {
             Mode::Dial { server_name, .. } => {
@@ -290,7 +298,32 @@ impl Config {
         }
     }
     pub fn validate(&self) -> io::Result<()> {
-        self.load().map(|_| ())
+        self.load(None).map(|_| ())
+    }
+    fn peer_material(
+        &self,
+        id: &dyn perekat_peer_tls::PeerCredentials,
+    ) -> io::Result<(perekat_peer_tls::Material, [u8; 32])> {
+        let material = id.material()?;
+        let digest = ring::digest::digest(&ring::digest::SHA256, material.peer.as_ref());
+        let pin = digest
+            .as_ref()
+            .try_into()
+            .expect("SHA-256 returns 32 bytes");
+        if self
+            .peer_cert_sha256
+            .is_some_and(|existing| existing != pin)
+        {
+            return Err(invalid("peer pin differs from embedded certificate"));
+        }
+        Ok((material, pin))
+    }
+    pub fn validate_with_identity(
+        &self,
+        id: &dyn perekat_peer_tls::PeerCredentials,
+    ) -> io::Result<()> {
+        let (material, _) = self.peer_material(id)?;
+        self.load(Some(material)).map(|_| ())
     }
     pub(crate) fn socket(&self) -> io::Result<Socket> {
         let s = Socket::new(
@@ -323,9 +356,15 @@ impl Carrier {
     /// Start the TLS 1.3 carrier backed by an in-process bounded RingBridge (`EventFd`),
     /// eliminating loopback UDP copies and syscalls.
     pub fn start_ring(cfg: Config) -> io::Result<(Self, RingEndpoint)> {
+        Self::start_single(cfg, None)
+    }
+    fn start_single(
+        cfg: Config,
+        embedded: Option<perekat_peer_tls::Material>,
+    ) -> io::Result<(Self, RingEndpoint)> {
         let (engine_ring, peer_ring) =
             RingBridge::new_eventfd_pair(DEFAULT_RING_CAPACITY, DEFAULT_MAX_BYTES)?;
-        let (tls, alpns) = cfg.load()?;
+        let (tls, alpns) = cfg.load(embedded)?;
         let initial = cfg.socket()?;
         let (listener, dial, addr) = match cfg.mode {
             Mode::Listen { .. } => {
@@ -376,13 +415,28 @@ impl Carrier {
     /// Start a pooled TLS 1.3 carrier with `connections` (1..=4) parallel mTLS TCP
     /// streams sharing one RX EventFd toward the engine.
     pub fn start_ring_pooled(cfg: Config, connections: usize) -> io::Result<(Self, RingEndpoint)> {
+        Self::start_with_identity(cfg, connections, None)
+    }
+    pub fn start_with_identity(
+        mut cfg: Config,
+        connections: usize,
+        id: Option<&dyn perekat_peer_tls::PeerCredentials>,
+    ) -> io::Result<(Self, RingEndpoint)> {
+        let embedded = match id {
+            Some(id) => {
+                let (material, pin) = cfg.peer_material(id)?;
+                cfg.peer_cert_sha256 = Some(pin);
+                Some(material)
+            }
+            None => None,
+        };
         let connections = connections.clamp(1, 4);
         if connections == 1 {
-            return Self::start_ring(cfg);
+            return Self::start_single(cfg, embedded);
         }
         let (engine_rings, peer_rings) =
             RingBridge::new_pooled_eventfd(connections, DEFAULT_RING_CAPACITY, DEFAULT_MAX_BYTES)?;
-        let (tls, alpns) = cfg.load()?;
+        let (tls, alpns) = cfg.load(embedded)?;
         let state = Arc::new(AtomicU64::new(0));
         let pool = Arc::new(PoolCoord::new(state.clone()));
         let mut stops = Vec::with_capacity(connections + 1);

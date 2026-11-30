@@ -17,13 +17,46 @@ pub enum Role {
     Server,
 }
 
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeIdentity {
+    pub private_key: String,
+    pub peer_public_key: String,
+    pub gre_key: Option<String>,
+    pub tls: Option<perekat_peer_tls::EmbeddedIdentity>,
+}
+impl std::fmt::Debug for NodeIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NodeIdentity(<redacted>)")
+    }
+}
+impl Drop for NodeIdentity {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.private_key.zeroize();
+        self.gre_key.zeroize();
+    }
+}
+fn secret_hex(s: &str) -> io::Result<zeroize::Zeroizing<[u8; 32]>> {
+    let mut key = zeroize::Zeroizing::new([0; 32]);
+    hex::decode_to_slice(s, key.as_mut_slice())
+        .map_err(|_| invalid("expected a private key with 64 hex digits"))?;
+    if *key == [0; 32] {
+        return Err(invalid("private key must be nonzero"));
+    }
+    Ok(key)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)]
     bundle_paths: bool,
     pub role: Role,
+    pub identity: Option<NodeIdentity>,
+    #[serde(default)]
     pub private_key_file: PathBuf,
+    #[serde(default)]
     pub peer_public_key: String,
     pub tun: Tunnel,
     pub paths: Vec<NetworkPath>,
@@ -32,6 +65,8 @@ pub struct Config {
     #[serde(default = "default_rekey_seconds")]
     pub rekey_seconds: u64,
     pub stats_file: Option<PathBuf>,
+    #[serde(default)]
+    pub enable_ip_forward: bool,
     pub gateway: Option<perekat_gateway::GatewayConfig>,
     pub routing: Option<crate::routing::RoutingConfig>,
     pub socks: Option<crate::routing::SocksConfig>,
@@ -137,8 +172,11 @@ pub enum Transport {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TlsPath {
+    #[serde(default)]
     pub ca_file: PathBuf,
+    #[serde(default)]
     pub cert_file: PathBuf,
+    #[serde(default)]
     pub key_file: PathBuf,
     pub server_name: Option<String>,
     pub peer_cert_sha256: Option<String>,
@@ -152,9 +190,13 @@ pub struct TlsPath {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuicPath {
+    #[serde(default)]
     pub ca_file: PathBuf,
+    #[serde(default)]
     pub cert_file: PathBuf,
+    #[serde(default)]
     pub key_file: PathBuf,
+    #[serde(default)]
     pub peer_cert_file: PathBuf,
     pub server_name: Option<String>,
     #[serde(default)]
@@ -289,15 +331,32 @@ impl Traffic {
 
 impl Config {
     pub fn load(path: &Path) -> io::Result<Self> {
-        let text = fs::read(path)?;
+        use std::io::Read;
+        use std::os::unix::fs::PermissionsExt;
+        let mut file = fs::File::open(path)?;
+        let metadata = file.metadata()?;
+        let mut text = zeroize::Zeroizing::new(Vec::new());
+        file.read_to_end(&mut text)?;
         let mut config: Self = serde_json::from_slice(&text).map_err(|e| invalid(e.to_string()))?;
-        if config.bundle_paths {
+        if config.identity.is_some()
+            && (!metadata.is_file() || metadata.permissions().mode() & 0o077 != 0)
+        {
+            return Err(invalid(
+                "a config with embedded private keys requires owner-only permissions (chmod 600)",
+            ));
+        }
+        if config.bundle_paths || config.identity.is_some() {
             let dir = path.canonicalize()?.parent().unwrap().to_owned();
             let resolve = |p: &mut PathBuf| {
-                if p.is_relative() {
+                if !p.as_os_str().is_empty() && p.is_relative() {
                     *p = dir.join(&*p);
                 }
             };
+            if config.identity.is_some() {
+                if let Some(stats) = &mut config.stats_file {
+                    resolve(stats);
+                }
+            }
             resolve(&mut config.private_key_file);
             for p in &mut config.paths {
                 if let Some(k) = &mut p.gre_key_file {
@@ -331,7 +390,9 @@ impl Config {
                     .filter_map(|r| r.direct_dns.as_mut()),
             ) {
                 if let Some(https) = &mut d.doh {
-                    resolve(&mut https.ca_file);
+                    if let Some(p) = &mut https.ca_file {
+                        resolve(p);
+                    }
                 }
             }
         }
@@ -380,10 +441,46 @@ impl Config {
         Ok(config)
     }
 
+    pub fn embedded_tls(&self) -> Option<&perekat_peer_tls::EmbeddedIdentity> {
+        self.identity.as_ref()?.tls.as_ref()
+    }
+
+    pub fn local_identity(&self) -> crate::Result<perekat_secure_link::Identity> {
+        let own = match &self.identity {
+            Some(id) => perekat_secure_link::Identity::from_secret(*secret_hex(&id.private_key)?)?,
+            None => crate::identity(&self.private_key_file)?,
+        };
+        if own.public_key() == self.key()? {
+            return Err("peer key equals the local identity".into());
+        }
+        Ok(own)
+    }
+    pub fn gre_secret(
+        &self,
+        path: &NetworkPath,
+        own: &perekat_secure_link::Identity,
+    ) -> crate::Result<zeroize::Zeroizing<[u8; 32]>> {
+        let key = match &self.identity {
+            Some(id) => secret_hex(id.gre_key.as_deref().ok_or("missing identity.gre_key")?)?,
+            None => crate::read_private_key(
+                path.gre_key_file.as_deref().ok_or("missing gre_key_file")?,
+            )?,
+        };
+        if *key == [0; 32] || *key == *zeroize::Zeroizing::new(own.secret_bytes()) {
+            return Err("expected a distinct random GRE key".into());
+        }
+        Ok(key)
+    }
+
     pub fn key(&self) -> io::Result<[u8; 32]> {
         let mut key = [0; 32];
-        hex::decode_to_slice(&self.peer_public_key, &mut key)
-            .map_err(|_| invalid("peer_public_key must be 64 hex digits"))?;
+        hex::decode_to_slice(
+            self.identity
+                .as_ref()
+                .map_or(self.peer_public_key.as_str(), |id| &id.peer_public_key),
+            &mut key,
+        )
+        .map_err(|_| invalid("peer_public_key must be 64 hex digits"))?;
         if key == [0; 32] {
             return Err(invalid("peer public key is zero"));
         }
@@ -415,6 +512,18 @@ impl Config {
         outer_ip + 8 + perekat_secure_link::DATA_OVERHEAD as u16
     }
 
+    fn validate_tls_source(&self, files: &[&PathBuf]) -> io::Result<()> {
+        if self.identity.is_some() {
+            if self.embedded_tls().is_none() || files.iter().any(|f| !f.as_os_str().is_empty()) {
+                return Err(invalid(
+                    "TLS and QUIC paths in a standalone config use identity.tls",
+                ));
+            }
+        } else if files.iter().any(|f| !f.is_absolute()) {
+            return Err(invalid("TLS credential files must have absolute paths"));
+        }
+        Ok(())
+    }
     fn validate(&self) -> io::Result<()> {
         self.key()?;
         if self.traffic.hybrid_enabled() && !self.traffic.arq_enabled() {
@@ -448,7 +557,11 @@ impl Config {
         {
             return Err(invalid("invalid TUN interface name"));
         }
-        if !self.private_key_file.is_absolute() {
+        if self.identity.is_some() {
+            if !self.private_key_file.as_os_str().is_empty() || !self.peer_public_key.is_empty() {
+                return Err(invalid("choose identity or legacy Noise key fields"));
+            }
+        } else if !self.private_key_file.is_absolute() {
             return Err(invalid("private_key_file must be absolute"));
         }
         if let Some(path) = &self.stats_file {
@@ -458,6 +571,9 @@ impl Config {
         }
         let own = self.tun.local;
         let peer = self.tun.peer;
+        if self.enable_ip_forward && self.gateway.is_none() {
+            return Err(invalid("enable_ip_forward needs a gateway"));
+        }
         if let Some(gw) = &self.gateway {
             use perekat_gateway::GatewayConfig;
             if !matches!(
@@ -515,7 +631,15 @@ impl Config {
             {
                 return Err(invalid("gre_autopeer needs a server GRE path and an authenticated IPv4 TLS/QUIC carrier"));
             }
-            if (p.transport == Transport::Gre) != p.gre_key_file.is_some() {
+            if let Some(id) = &self.identity {
+                if p.gre_key_file.is_some()
+                    || (p.transport == Transport::Gre && id.gre_key.is_none())
+                {
+                    return Err(invalid(
+                        "GRE paths in a standalone config use identity.gre_key",
+                    ));
+                }
+            } else if (p.transport == Transport::Gre) != p.gre_key_file.is_some() {
                 return Err(invalid("gre_key_file is required exclusively for GRE"));
             }
             if p.gre_key_file.as_ref().is_some_and(|key| {
@@ -562,12 +686,7 @@ impl Config {
                     }
                 }
                 (Transport::Tls, Some(tls), None) => {
-                    if [&tls.ca_file, &tls.cert_file, &tls.key_file]
-                        .iter()
-                        .any(|path| !path.is_absolute())
-                    {
-                        return Err(invalid("TLS credential files must have absolute paths"));
-                    }
+                    self.validate_tls_source(&[&tls.ca_file, &tls.cert_file, &tls.key_file])?;
                     if self.role == Role::Client
                         && tls.server_name.as_ref().is_none_or(|name| name.is_empty())
                     {
@@ -619,11 +738,18 @@ impl Config {
                             "alpn must contain 1 to 8 non-empty entries up to 255 bytes",
                         ));
                     }
-                    let paths = [&quic.ca_file, &quic.cert_file, &quic.key_file, &quic.peer_cert_file];
-                    if paths.iter().any(|path| !path.is_absolute()) {
-                        return Err(invalid("QUIC credential files must have absolute paths"));
-                    }
-                    if self.stats_file.as_ref().is_some_and(|path| paths.contains(&path)) {
+                    let paths = [
+                        &quic.ca_file,
+                        &quic.cert_file,
+                        &quic.key_file,
+                        &quic.peer_cert_file,
+                    ];
+                    self.validate_tls_source(&paths)?;
+                    if self
+                        .stats_file
+                        .as_ref()
+                        .is_some_and(|path| paths.contains(&path))
+                    {
                         return Err(invalid("stats_file aliases a QUIC credential"));
                     }
                     if self.role == Role::Client

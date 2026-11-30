@@ -92,7 +92,7 @@ pub fn init(args: &[String]) -> Result<()> {
         let key = KeyPair::generate()?;
         Ok((
             params.signed_by(&key, &ca, &ca_key)?.pem(),
-            key.serialize_pem(),
+            zeroize::Zeroizing::new(key.serialize_pem()),
         ))
     };
     let leaves = [leaf(false)?, leaf(true)?];
@@ -100,64 +100,72 @@ pub fn init(args: &[String]) -> Result<()> {
     let mut gre = zeroize::Zeroizing::new([0u8; 32]);
     getrandom::getrandom(gre.as_mut_slice()).map_err(|_| "GRE entropy unavailable")?;
     fs::DirBuilder::new().mode(0o700).create(out)?;
+    // Keep the editable network settings first and the long PEM values together at the end.
+    #[derive(serde::Serialize)]
+    struct GeneratedNode<'a> {
+        role: &'a str,
+        tun: Value,
+        paths: [Value; 3],
+        gateway: Value,
+        enable_ip_forward: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        routing: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        socks: Option<Value>,
+        traffic: Value,
+        split_tcp: Value,
+        stats_file: String,
+        identity: crate::config::NodeIdentity,
+    }
     let result = (|| -> Result<()> {
         for (i, role) in ["client", "server"].into_iter().enumerate() {
-            let dir = out.join(role);
-            fs::DirBuilder::new().mode(0o700).create(&dir)?;
-            for (name, bytes) in [
-                ("ca.crt", ca.pem().into_bytes()),
-                ("node.crt", leaves[i].0.as_bytes().to_vec()),
-                ("peer.crt", leaves[1 - i].0.as_bytes().to_vec()),
-            ] {
-                write_new(&dir.join(name), &bytes)?;
-            }
-            write_new(&dir.join("node.pem"), leaves[i].1.as_bytes())?;
-            write_new(&dir.join("noise.key"), &identities[i].secret_bytes())?;
-            write_new(&dir.join("gre.key"), gre.as_slice())?;
-            let mut cfg: Value = serde_json::from_str(if i == 0 {
-                include_str!("../deploy/examples/client.json")
+            let client = i == 0;
+            let local = if client { client_ip } else { server_ip };
+            let port = if client { 0 } else { 443 };
+            let mut quic = json!({"name":"quic443","transport":"quic","local":format!("{local}:{port}"),"quic":{"congestion_control":"bbr"}});
+            let mut tls = json!({"name":"tls443","transport":"tls","local":format!("{local}:{port}"),"tls":{"connections":2,"record_mtu":1440}});
+            let mut gre_path = json!({"name":"gre","transport":"gre","local":format!("{local}:0")});
+            if client {
+                quic["peer"] = format!("{peer}:443").into();
+                tls["peer"] = format!("{peer}:443").into();
+                quic["quic"]["server_name"] = "perekat.internal".into();
+                tls["tls"]["server_name"] = "perekat.internal".into();
+                gre_path["peer"] = format!("{peer}:0").into();
             } else {
-                include_str!("../deploy/examples/server.json")
-            })?;
-            cfg["bundle_paths"] = true.into();
-            cfg["private_key_file"] = "noise.key".into();
-            cfg["peer_public_key"] = hex::encode(identities[1 - i].public_key()).into();
-            let local = if i == 0 { client_ip } else { server_ip };
-            for p in cfg["paths"].as_array_mut().unwrap() {
-                p["local"] = format!("{local}:{}", if i == 0 { 0 } else { 443 }).into();
-                if i == 0 {
-                    p["peer"] = format!("{peer}:443").into();
-                }
-                let transport = p["transport"].as_str().unwrap().to_owned();
-                let t = &mut p[&transport];
-                t["ca_file"] = "ca.crt".into();
-                t["cert_file"] = "node.crt".into();
-                t["key_file"] = "node.pem".into();
-                if transport == "quic" {
-                    t["peer_cert_file"] = "peer.crt".into();
-                }
-                if i == 0 {
-                    t["server_name"] = "perekat.internal".into();
-                }
+                gre_path["gre_autopeer"] = true.into();
             }
-            let mut g = json!({"name":"gre","transport":"gre","local":format!("{local}:0"),"gre_key_file":"gre.key"});
-            if i == 0 {
-                g["peer"] = format!("{peer}:0").into();
-            } else {
-                g["gre_autopeer"] = true.into();
-            }
-            cfg["paths"].as_array_mut().unwrap().push(g);
-            if i == 0 {
-                cfg["gateway"]["lan_interface"] = lan.into();
-                cfg["gateway"]["source_cidr"] = cidr.to_string().into();
-                cfg["routing"] = json!({});
-                cfg["socks"] = json!({"direct":"127.0.0.1:1081","tunnel":"127.0.0.1:1082"});
-            } else {
-                cfg["gateway"]["egress_interface"] = wan.into();
-                cfg["gateway"]["egress_source_ip"] = exit_ip.to_string().into();
-            }
-            let path = dir.join(format!("{role}.json"));
-            write_new(&path, &serde_json::to_vec_pretty(&cfg)?)?;
+            let tun_ips = ["10.77.0.1", "10.77.0.2"];
+            let cfg = GeneratedNode {
+                role,
+                tun: json!({"name":"pk0","local":tun_ips[i],"peer":tun_ips[1-i]}),
+                paths: [quic, tls, gre_path],
+                gateway: if client {
+                    json!({"mode":"client","lan_interface":lan,"source_cidr":cidr,"table_id":48060,"rule_priority":18060})
+                } else {
+                    json!({"mode":"server","egress_interface":wan,"egress_source_ip":exit_ip})
+                },
+                enable_ip_forward: true,
+                routing: client.then(|| json!({})),
+                socks: client.then(|| json!({"direct":"127.0.0.1:1081","tunnel":"127.0.0.1:1082"})),
+                traffic: json!({"multipath_tcp":true}),
+                split_tcp: json!({"enabled":true}),
+                stats_file: format!("{role}-status.json"),
+                identity: crate::config::NodeIdentity {
+                    private_key: hex::encode(identities[i].secret_bytes()),
+                    peer_public_key: hex::encode(identities[1 - i].public_key()),
+                    gre_key: Some(hex::encode(gre.as_slice())),
+                    tls: Some(perekat_peer_tls::EmbeddedIdentity {
+                        ca: ca.pem(),
+                        certificate: leaves[i].0.clone(),
+                        private_key: leaves[i].1.to_string(),
+                        peer_certificate: leaves[1 - i].0.clone(),
+                    }),
+                },
+            };
+            let path = out.join(format!("{role}.json"));
+            let mut bytes = zeroize::Zeroizing::new(serde_json::to_vec_pretty(&cfg)?);
+            bytes.push(b'\n');
+            write_new(&path, &bytes)?;
             Config::load(&path)?;
         }
         Ok(())
@@ -168,8 +176,8 @@ pub fn init(args: &[String]) -> Result<()> {
     result?;
     println!(
         "Created {} and {}",
-        out.join("client/client.json").display(),
-        out.join("server/server.json").display()
+        out.join("client.json").display(),
+        out.join("server.json").display()
     );
     Ok(())
 }
@@ -178,12 +186,18 @@ pub fn status(path: &Path) -> Result<()> {
     #[derive(serde::Deserialize)]
     struct StatusConfig {
         stats_file: Option<std::path::PathBuf>,
+        identity: Option<serde::de::IgnoredAny>,
     }
-    let cfg: StatusConfig = serde_json::from_slice(&fs::read(path)?)?;
-    let file = cfg
+    let cfg: StatusConfig = serde_json::from_slice(&zeroize::Zeroizing::new(fs::read(path)?))?;
+    let mut file = cfg
         .stats_file
-        .filter(|p| p.is_absolute())
-        .ok_or("configure an absolute stats_file to enable status")?;
+        .ok_or("configure stats_file to enable status")?;
+    if file.is_relative() {
+        if cfg.identity.is_none() {
+            return Err("stats_file must be absolute for a legacy config".into());
+        }
+        file = path.canonicalize()?.parent().unwrap().join(file);
+    }
     let f = fs::File::open(file)?;
     let age = f.metadata()?.modified()?.elapsed().unwrap_or_default();
     let mut value: Value = serde_json::from_reader(f)?;
@@ -295,7 +309,7 @@ RuntimeDirectory=perekat perekat-gateway
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 ExecStartPre=/etc/perekat/installed/perekatd check-config --config /etc/perekat/installed/node.json
-{forwarding}ExecStart=/etc/perekat/installed/perekatd run --config /etc/perekat/installed/node.json
+{forwarding}ExecStart=/etc/perekat/installed/perekatd --config /etc/perekat/installed/node.json
 Restart=on-failure
 RestartSec=2
 LimitNOFILE=65536
@@ -306,8 +320,15 @@ CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
 WantedBy=multi-user.target
 ");
     let target = Path::new("/etc/systemd/system/perekat.service");
-    if target.try_exists()? && fs::read(target)? != unit.as_bytes() {
-        return Err("existing perekat.service has different contents".into());
+    if target.try_exists()? {
+        let existing = fs::read(target)?;
+        let legacy = unit.replace(
+            "ExecStart=/etc/perekat/installed/perekatd --config",
+            "ExecStart=/etc/perekat/installed/perekatd run --config",
+        );
+        if existing != unit.as_bytes() && existing != legacy.as_bytes() {
+            return Err("existing perekat.service has different contents".into());
+        }
     }
     let root = Path::new("/etc/perekat");
     if !root.try_exists()? {
@@ -325,15 +346,21 @@ WantedBy=multi-user.target
     let tmp = root.join(format!(".install-{}", std::process::id()));
     fs::DirBuilder::new().mode(0o700).create(&tmp)?;
     let result = (|| -> Result<()> {
-        let mut json: Value = serde_json::from_slice(&fs::read(&path)?)?;
-        copy_assets(
-            &mut json,
-            path.parent().unwrap(),
-            &tmp,
-            &mut BTreeMap::new(),
-        )?;
-        json["bundle_paths"] = true.into();
-        write_new(&tmp.join("node.json"), &serde_json::to_vec_pretty(&json)?)?;
+        let input = zeroize::Zeroizing::new(fs::read(&path)?);
+        let mut json: Value = serde_json::from_slice(&input)?;
+        let mut copied = BTreeMap::new();
+        copy_assets(&mut json, path.parent().unwrap(), &tmp, &mut copied)?;
+        if cfg.identity.is_some() && copied.is_empty() {
+            write_new(&tmp.join("node.json"), &input)?;
+        } else {
+            if cfg.identity.is_none() {
+                json["bundle_paths"] = true.into();
+            }
+            write_new(
+                &tmp.join("node.json"),
+                &zeroize::Zeroizing::new(serde_json::to_vec_pretty(&json)?),
+            )?;
+        }
         let binary = tmp.join("perekatd");
         fs::copy(&exe, &binary)?;
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))?;

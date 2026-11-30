@@ -141,23 +141,27 @@ perekatd init --out nodes \
   --lan-interface lan0 --lan-cidr 192.168.10.0/24 --server-interface eth0
 ```
 
-Each role directory contains its own Noise identity, mTLS leaf and private key, the peer certificate, the shared GRE key and one configuration. Transfer the corresponding directory privately to each host, preserving file permissions. On Linux, install the matching role using a root shell or sudo. The host needs `ip`, `nft` (tested with 1.1.3), TUN and systemd.
+The command writes two standalone files with mode `0600`. Transfer `nodes/client.json` to the gateway and `nodes/server.json` to the server. Each host can name its file `test.json` and start the Linux binary directly.
 
 ```bash
-# CLIENT
-sudo perekatd install --config nodes/client/client.json
-
-# SERVER
-sudo perekatd install --config nodes/server/server.json
-
-sudo /etc/perekat/installed/perekatd status --config /etc/perekat/installed/node.json
+sudo ./perekatd --config test.json
 ```
 
-Installation copies the executable and referenced files under `/etc/perekat/installed`, enables IPv4 forwarding and starts one `perekat.service`. Edit the installed `node.json` and restart that unit to apply changes. The generated client forwards its LAN through the tunnel, bypasses the server IP and exposes loopback SOCKS5 CONNECT on 1081 (WAN) and 1082 (tunnel). A SOCKS domain request uses the resolver configured for that exit. Numeric IPv4 targets work without DNS.
+The JSON starts with the tunnel interface, transports, routes and service settings. Its final `identity` section holds the Noise and GRE keys, CA, peer certificate and the local certificate/key pair shared by TLS and QUIC. Each file contains only its own endpoint’s private identity. Preserve the file permissions during transfer or run `chmod 600 test.json`.
+
+Running the gateway requires Linux, TUN, `ip`, `nft` and network administration privileges. The generated `enable_ip_forward` setting enables IPv4 forwarding in the current network namespace. A relative `stats_file` is resolved beside the configuration. The client exposes loopback SOCKS5 CONNECT on 1081 (WAN) and 1082 (tunnel).
+
+```bash
+./perekatd check-config --config test.json
+sudo ./perekatd status --config test.json
+sudo ./perekatd install --config test.json
+```
+
+The last command installs the executable and config under `/etc/perekat/installed` and starts `perekat.service`. Edit the installed `node.json` and restart the service to apply changes. The existing `perekatd run --config FILE` command and file-backed configurations remain supported.
 
 ### Split routing and DNS
 
-Merge the following fields into the generated client configuration. Supply your own resolver addresses and LAN listen IP. Each line of `direct-v4.txt` contains an IPv4 CIDR, such as an exported GeoIP or game-network prefix. Inline prefixes go in `direct_cidrs`. All fields inside `routing` are optional.
+Merge the following fields into the generated client configuration. Supply your own resolver addresses and LAN listen IP. Use `direct_cidrs` for inline networks and `doh.ca_pem` for an inline private CA. DoH uses system roots when a CA is omitted. All fields inside `routing` are optional.
 
 ```json
 {
@@ -167,12 +171,12 @@ Merge the following fields into the generated client configuration. Supply your 
     "upstream": "10.77.0.2:5300"
   },
   "routing": {
-    "direct_cidr_files": ["direct-v4.txt"],
+    "direct_cidrs": ["203.0.113.0/24"],
     "direct_domains": ["direct.example"],
     "tunnel_domains": ["private.direct.example"],
     "direct_dns": {
       "upstream": "192.0.2.53:443",
-      "doh": {"hostname": "dns.example", "ca_file": "resolver-ca.pem"}
+      "doh": {"hostname": "dns.example"}
     },
     "direct_gateway": "192.168.10.254",
     "quic_queue": 51421
@@ -283,5 +287,5 @@ sudo jq '{
 perekatd keygen       --out <FILE>      Generate a 0600 32-byte X25519 private key and print its hex public key
 perekatd public-key   --private <FILE>  Derive and print the 64-char hex public key from an existing key file
 perekatd check-config --config <FILE>   Validate JSON config, key permissions, TLS/QUIC PKI, and socket binds
-perekatd run          --config <FILE>   Run the Perekat multipath gateway daemon
+perekatd              --config <FILE>   Run the Perekat multipath gateway daemon
 ```

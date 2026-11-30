@@ -180,7 +180,7 @@ pub fn client_configuration_with_cc(
 
 pub fn client_configuration_with_cc_alpns(
     bind: SocketAddr,
-    id: &Identity,
+    id: &dyn perekat_peer_tls::PeerCredentials,
     alpns: &[Vec<u8>],
     outer_mtu: u16,
     receive_bytes: usize,
@@ -246,7 +246,7 @@ pub fn server_configuration_with_cc(
 
 pub fn server_configuration_with_cc_alpns(
     bind: SocketAddr,
-    id: &Identity,
+    id: &dyn perekat_peer_tls::PeerCredentials,
     alpns: &[Vec<u8>],
     outer_mtu: u16,
     receive_bytes: usize,

@@ -79,14 +79,6 @@ fn identity(path: &Path) -> Result<Identity> {
     Ok(Identity::from_secret(*read_private_key(path)?)?)
 }
 
-fn gre_key(path: &Path, identity: &Identity) -> Result<Zeroizing<[u8; 32]>> {
-    let key = read_private_key(path)?;
-    if *key == [0; 32] || *key == *Zeroizing::new(identity.secret_bytes()) {
-        return Err("expected a distinct random GRE key".into());
-    }
-    Ok(key)
-}
-
 fn keygen(path: &Path) -> Result<()> {
     let id = Identity::generate()?;
     let secret = Zeroizing::new(id.secret_bytes());
@@ -113,7 +105,7 @@ fn keygen(path: &Path) -> Result<()> {
 fn command() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.as_slice() == ["--help"] || args.as_slice() == ["-h"] {
-        println!("{}\nperekatd keygen --out FILE\nperekatd public-key --private FILE\nperekatd check-config --config FILE\nperekatd run --config FILE", setup::USAGE);
+        println!("perekatd --config FILE\n{}\nperekatd keygen --out FILE\nperekatd public-key --private FILE\nperekatd check-config --config FILE\nperekatd run --config FILE", setup::USAGE);
         return Ok(());
     }
     if args.as_slice() == ["--version"] {
@@ -123,10 +115,12 @@ fn command() -> Result<()> {
     if args.first().is_some_and(|s| s == "init") {
         return setup::init(&args[1..]);
     }
-    let [cmd, flag, path] = args.as_slice() else {
-        return Err("use perekatd --help for available commands".into());
+    let (cmd, flag, path) = match args.as_slice() {
+        [flag, path] if flag == "--config" => ("run", flag.as_str(), path),
+        [cmd, flag, path] => (cmd.as_str(), flag.as_str(), path),
+        _ => return Err("use perekatd --help for available commands".into()),
     };
-    match (cmd.as_str(), flag.as_str()) {
+    match (cmd, flag) {
         ("install", "--config") => setup::install(Path::new(path)),
         ("status", "--config") => setup::status(Path::new(path)),
         ("keygen", "--out") => keygen(Path::new(path)),
@@ -139,32 +133,37 @@ fn command() -> Result<()> {
             for dns in config.dns.iter().chain(config.routing.iter().filter_map(|r| r.direct_dns.as_ref())) {
                 dns.check_upstream()?;
             }
-            let own = identity(&config.private_key_file)?;
-            if own.public_key() == config.key()? {
-                return Err("peer key equals the local identity".into());
-            }
+            let own = config.local_identity()?;
             #[cfg(target_os = "linux")]
             for path in &config.paths {
                 match path.transport {
                     config::Transport::Tls => {
-                        tls_path::settings(path, config.role, config.overhead())?.validate()?;
+                        let settings = tls_path::settings(path, config.role, config.overhead())?;
+                        if let Some(id) = config.embedded_tls() {
+                            settings.validate_with_identity(id)?;
+                        } else {
+                            settings.validate()?;
+                        }
                     }
-                    config::Transport::Quic => quic_path::validate(path, config.role)?,
+                    config::Transport::Quic => {
+                        quic_path::validate(path, config.role, config.embedded_tls())?
+                    }
                     _ => {}
                 }
             }
-            for key_file in config.paths.iter().filter_map(|path| path.gre_key_file.as_ref()) {
-                gre_key(key_file, &own)?;
+            for path in config
+                .paths
+                .iter()
+                .filter(|p| p.transport == config::Transport::Gre)
+            {
+                config.gre_secret(path, &own)?;
             }
             println!("configuration valid");
             Ok(())
         }
         ("run", "--config") => {
             let cfg = Config::load(Path::new(path))?;
-            let own = identity(&cfg.private_key_file)?;
-            if own.public_key() == cfg.key()? {
-                return Err("peer key equals the local identity".into());
-            }
+            let own = cfg.local_identity()?;
             #[cfg(target_os = "linux")]
             {
                 runtime::run(cfg, own)

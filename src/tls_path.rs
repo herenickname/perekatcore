@@ -70,10 +70,18 @@ pub fn settings(path: &NetworkPath, role: Role, overhead: u16) -> io::Result<Con
 }
 
 impl TlsLink {
-    pub fn start(path: &NetworkPath, role: Role, overhead: u16) -> io::Result<(Self, RingEndpoint)> {
+    pub fn start(
+        path: &NetworkPath,
+        role: Role,
+        overhead: u16,
+        identity: Option<&perekat_peer_tls::EmbeddedIdentity>,
+    ) -> io::Result<(Self, RingEndpoint)> {
         let connections = usize::from(path.tls.as_ref().and_then(|t| t.connections).unwrap_or(1));
-        let (carrier, ring) =
-            Carrier::start_ring_pooled(settings(path, role, overhead)?, connections)?;
+        let (carrier, ring) = Carrier::start_with_identity(
+            settings(path, role, overhead)?,
+            connections,
+            identity.map(|id| id as &dyn perekat_peer_tls::PeerCredentials),
+        )?;
         Ok((
             Self {
                 carrier,

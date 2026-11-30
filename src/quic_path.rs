@@ -71,7 +71,11 @@ fn parse_cc(raw: Option<&str>) -> io::Result<CongestionControl> {
     }
 }
 
-fn settings(path: &NetworkPath, role: Role) -> io::Result<(Configuration, Mode)> {
+fn settings(
+    path: &NetworkPath,
+    role: Role,
+    embedded: Option<&perekat_peer_tls::EmbeddedIdentity>,
+) -> io::Result<(Configuration, Mode)> {
     let cfg = path
         .quic
         .as_ref()
@@ -81,11 +85,15 @@ fn settings(path: &NetworkPath, role: Role) -> io::Result<(Configuration, Mode)>
         Some(list) => list.iter().map(|s| s.as_bytes().to_vec()).collect(),
         None => DEFAULT_ALPNS.iter().map(|a| a.to_vec()).collect(),
     };
-    let identity = Identity {
+    let files = Identity {
         ca_file: cfg.ca_file.clone(),
         cert_file: cfg.cert_file.clone(),
         key_file: cfg.key_file.clone(),
         peer_cert_file: cfg.peer_cert_file.clone(),
+    };
+    let identity: &dyn perekat_peer_tls::PeerCredentials = match embedded {
+        Some(identity) => identity,
+        None => &files,
     };
     match role {
         Role::Client => {
@@ -96,7 +104,7 @@ fn settings(path: &NetworkPath, role: Role) -> io::Result<(Configuration, Mode)>
             perekat_peer_quic::validate_server_name(&name)?;
             let (endpoint, client) = client_configuration_with_cc_alpns(
                 path.local,
-                &identity,
+                identity,
                 &alpns,
                 path.outer_mtu,
                 DATAGRAM_RECEIVE_BUFFER,
@@ -112,7 +120,7 @@ fn settings(path: &NetworkPath, role: Role) -> io::Result<(Configuration, Mode)>
         Role::Server => {
             let (endpoint, mut server) = server_configuration_with_cc_alpns(
                 path.local,
-                &identity,
+                identity,
                 &alpns,
                 path.outer_mtu,
                 DATAGRAM_RECEIVE_BUFFER,
@@ -130,8 +138,12 @@ fn settings(path: &NetworkPath, role: Role) -> io::Result<(Configuration, Mode)>
     }
 }
 
-pub fn validate(path: &NetworkPath, role: Role) -> io::Result<()> {
-    settings(path, role).map(|_| ())
+pub fn validate(
+    path: &NetworkPath,
+    role: Role,
+    embedded: Option<&perekat_peer_tls::EmbeddedIdentity>,
+) -> io::Result<()> {
+    settings(path, role, embedded).map(|_| ())
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -217,8 +229,12 @@ pub struct QuicLink {
 }
 
 impl QuicLink {
-    pub fn start(path: &NetworkPath, role: Role) -> io::Result<(Self, RingEndpoint)> {
-        let (config, mode) = settings(path, role)?;
+    pub fn start(
+        path: &NetworkPath,
+        role: Role,
+        embedded: Option<&perekat_peer_tls::EmbeddedIdentity>,
+    ) -> io::Result<(Self, RingEndpoint)> {
+        let (config, mode) = settings(path, role, embedded)?;
         let assigned = local_ifindex(path.local.ip())?.ok_or(io::ErrorKind::AddrNotAvailable)?;
         if path.ifindex.is_some_and(|index| index != assigned) {
             return Err(invalid(

@@ -14,8 +14,8 @@ use std::{io, path::PathBuf, sync::Arc, time::Instant};
 #[serde(deny_unknown_fields)]
 pub struct DohConfig {
     pub hostname: String,
-    #[serde(default = "system_roots")]
-    pub ca_file: PathBuf,
+    pub ca_file: Option<PathBuf>,
+    pub ca_pem: Option<String>,
 }
 fn system_roots() -> PathBuf {
     "/etc/ssl/certs/ca-certificates.crt".into()
@@ -30,10 +30,25 @@ impl Client {
         let host = DnsName::try_from(config.hostname.clone())
             .map_err(|_| invalid("invalid DoH hostname"))?;
         let mut roots = RootCertStore::empty();
-        for cert in CertificateDer::pem_file_iter(&config.ca_file).map_err(io::Error::other)? {
-            roots
-                .add(cert.map_err(io::Error::other)?)
-                .map_err(io::Error::other)?;
+        match (&config.ca_pem, &config.ca_file) {
+            (Some(_), Some(_)) => return Err(invalid("choose doh.ca_pem or doh.ca_file")),
+            (Some(pem), None) => {
+                for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+                    roots
+                        .add(cert.map_err(io::Error::other)?)
+                        .map_err(io::Error::other)?;
+                }
+            }
+            (None, file) => {
+                let default = system_roots();
+                for cert in CertificateDer::pem_file_iter(file.as_ref().unwrap_or(&default))
+                    .map_err(io::Error::other)?
+                {
+                    roots
+                        .add(cert.map_err(io::Error::other)?)
+                        .map_err(io::Error::other)?;
+                }
+            }
         }
         if roots.is_empty() {
             return Err(invalid("empty DoH trust store"));

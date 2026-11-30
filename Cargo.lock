@@ -661,6 +661,7 @@ dependencies = [
  "serde",
  "tokio",
  "tokio-rustls",
+ "zeroize",
 ]
 
 [[package]]
@@ -678,6 +679,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "perekat-linux-io",
+ "perekat-peer-tls",
  "ring",
  "rustls",
  "rustls-pemfile",
@@ -699,6 +701,7 @@ dependencies = [
  "perekat-linux-io",
  "perekat-path-policy",
  "perekat-peer-quic",
+ "perekat-peer-tls",
  "perekat-secure-link",
  "perekat-tls-carrier",
  "rcgen",

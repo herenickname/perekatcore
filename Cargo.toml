@@ -14,6 +14,7 @@ perekat-secure-link = { path = "crates/secure-link" }
 perekat-linux-io = { path = "crates/linux-io" }
 perekat-path-policy = { path = "crates/path-policy" }
 perekat-gateway = { path = "crates/gateway" }
+perekat-peer-tls = { path = "crates/peer-tls" }
 perekat-dns = { path = "crates/dns" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

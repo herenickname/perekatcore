@@ -681,11 +681,14 @@ fn firefox_fingerprint_emits_authentic_wire_client_hello() {
     let (_cli, _ring) = Carrier::start_ring(ccfg).unwrap();
     let (mut sock, _) = probe.accept().unwrap();
     sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    let mut rec = [0u8; 517];
-    sock.read_exact(&mut rec).unwrap();
-    assert_eq!(&rec[0..5], &[0x16, 0x03, 0x01, 0x02, 0x00]);
-    assert_eq!(rec[5], 0x01);
-    let body = &rec[9..];
+    let mut hdr = [0u8; 5];
+    sock.read_exact(&mut hdr).unwrap();
+    assert_eq!(&hdr[0..3], &[0x16, 0x03, 0x01]);
+    let rec_len = usize::from(u16::from_be_bytes([hdr[3], hdr[4]]));
+    let mut hs = vec![0u8; rec_len];
+    sock.read_exact(&mut hs).unwrap();
+    assert_eq!(hs[0], 0x01);
+    let body = &hs[4..];
     assert_eq!(&body[0..2], &[0x03, 0x03]);
     assert_eq!(body[34], 32);
     let cs_len = usize::from(u16::from_be_bytes([body[67], body[68]]));
@@ -695,9 +698,17 @@ fn firefox_fingerprint_emits_authentic_wire_client_hello() {
     off += 2;
     assert_eq!(off + ext_len, body.len());
     let mut ext_ids = Vec::new();
+    let mut ech_len = None;
+    let mut rsl = None;
     while off < body.len() {
         let id = u16::from_be_bytes([body[off], body[off + 1]]);
         let len = usize::from(u16::from_be_bytes([body[off + 2], body[off + 3]]));
+        if id == 0x001c {
+            rsl = Some(u16::from_be_bytes([body[off + 4], body[off + 5]]));
+        }
+        if id == 0xfe0d {
+            ech_len = Some(len);
+        }
         ext_ids.push(id);
         off += 4 + len;
     }
@@ -705,7 +716,9 @@ fn firefox_fingerprint_emits_authentic_wire_client_hello() {
         ext_ids,
         vec![
             0x0000, 0x0017, 0xff01, 0x000a, 0x000b, 0x0023, 0x0010, 0x0005, 0x0022, 0x0033,
-            0x002b, 0x000d, 0x002d, 0x001c, 0x001b, 0x0015
+            0x002b, 0x000d, 0x002d, 0x001c, 0xfe0d
         ]
     );
+    assert_eq!(rsl, Some(0x4001));
+    assert_eq!(ech_len, Some(1 + 2 + 2 + 1 + 2 + 32 + 2 + 239));
 }

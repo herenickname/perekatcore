@@ -40,7 +40,7 @@ const HS_KEY_UPDATE: u8 = 24;
 
 const MAX_PLAINTEXT_RECORD: usize = 16 * 1024;
 const MAX_CIPHERTEXT_RECORD: usize = MAX_PLAINTEXT_RECORD + 256;
-const TARGET_CLIENT_HELLO_RECORD_LEN: usize = 517;
+const GREASE_ECH_PAYLOAD_LEN: usize = 239; // 223 + 16 AEAD tag, matches uTLS HelloFirefox_120
 
 /// Exact Firefox 133+ cipher suite list (17 suites).
 pub const FIREFOX_CIPHER_SUITES: &[u16] = &[
@@ -365,6 +365,7 @@ fn build_firefox_client_hello(
     p256_pub: &[u8],
     random: &[u8; 32],
     session_id: &[u8; 32],
+    rng: &SystemRandom,
 ) -> io::Result<Vec<u8>> {
     let mut body = Vec::with_capacity(600);
     // legacy_version = TLS 1.2 (0x0303)
@@ -475,17 +476,27 @@ fn build_firefox_client_hello(
     // 14. record_size_limit (0x001c): 16385 (0x4001) - iconic Firefox fingerprint
     append_ext(&mut exts, 0x001c, &[0x40, 0x01]);
 
-    // 15. compress_certificate (0x001b): zlib, brotli, zstd
-    append_ext(&mut exts, 0x001b, &[0x06, 0x00, 0x01, 0x00, 0x02, 0x00, 0x03]);
-
-    // 16. padding (0x0015): align TLS record to 517 bytes (5-byte record header + 512-byte handshake)
-    let handshake_without_pad = 4 + body.len() + 2 + exts.len();
-    let target_hs = TARGET_CLIENT_HELLO_RECORD_LEN - 5; // 512
-    if handshake_without_pad < target_hs {
-        let deficit = target_hs - handshake_without_pad;
-        let pad_body_len = deficit.saturating_sub(4);
-        let pad = vec![0u8; pad_body_len];
-        append_ext(&mut exts, 0x0015, &pad);
+    // 15. GREASE encrypted_client_hello (0xfe0d) - exact uTLS HelloFirefox_120 structure:
+    // outer(0x00) | kdf(HKDF-SHA256 0x0001) | aead(AES-128-GCM 0x0001 or ChaCha20 0x0003) |
+    // config_id(1B) | enc(u16 len 32 + 32B) | payload(u16 len 239 + 239B)
+    {
+        let mut ech_rand = [0u8; 1 + 1 + 32 + GREASE_ECH_PAYLOAD_LEN];
+        rng.fill(&mut ech_rand)
+            .map_err(|_| proto_err("rng failed"))?;
+        let aead_id: u16 = if ech_rand[0] & 1 == 0 { 0x0001 } else { 0x0003 };
+        let config_id = ech_rand[1];
+        let enc = &ech_rand[2..34];
+        let payload = &ech_rand[34..];
+        let mut ech = Vec::with_capacity(1 + 2 + 2 + 1 + 2 + 32 + 2 + GREASE_ECH_PAYLOAD_LEN);
+        ech.push(0x00); // ECHClientHelloType::outer
+        ech.extend_from_slice(&0x0001u16.to_be_bytes()); // HKDF-SHA256
+        ech.extend_from_slice(&aead_id.to_be_bytes());
+        ech.push(config_id);
+        ech.extend_from_slice(&(enc.len() as u16).to_be_bytes());
+        ech.extend_from_slice(enc);
+        ech.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        ech.extend_from_slice(payload);
+        append_ext(&mut exts, 0xfe0d, &ech);
     }
 
     body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
@@ -554,6 +565,7 @@ impl FirefoxClient {
             p256_pub.as_ref(),
             &random,
             &session_id,
+            &rng,
         )?;
         let mut transcript = Transcript::new();
         transcript.update(&ch);
@@ -1269,50 +1281,243 @@ impl FirefoxClient {
 mod tests {
     use super::*;
 
+    /// RFC 1321 MD5 (test-only, for computing standard JA3 digests without extra deps).
+    fn md5_hex(data: &[u8]) -> String {
+        const S: [u32; 64] = [
+            7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14,
+            20, 5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11,
+            16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+        ];
+        const K: [u32; 64] = [
+            0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613,
+            0xfd469501, 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193,
+            0xa679438e, 0x49b40821, 0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d,
+            0x02441453, 0xd8a1e681, 0xe7d3fbc8, 0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
+            0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a, 0xfffa3942, 0x8771f681, 0x6d9d6122,
+            0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70, 0x289b7ec6, 0xeaa127fa,
+            0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665, 0xf4292244,
+            0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+            0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb,
+            0xeb86d391,
+        ];
+        let mut msg = data.to_vec();
+        let bit_len = (msg.len() as u64).wrapping_mul(8);
+        msg.push(0x80);
+        while msg.len() % 64 != 56 {
+            msg.push(0);
+        }
+        msg.extend_from_slice(&bit_len.to_le_bytes());
+        let (mut a0, mut b0, mut c0, mut d0) =
+            (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
+        for chunk in msg.chunks_exact(64) {
+            let mut m = [0u32; 16];
+            for (i, w) in chunk.chunks_exact(4).enumerate() {
+                m[i] = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+            }
+            let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
+            for i in 0..64 {
+                let (f, g) = match i {
+                    0..=15 => ((b & c) | ((!b) & d), i),
+                    16..=31 => ((d & b) | ((!d) & c), (5 * i + 1) % 16),
+                    32..=47 => (b ^ c ^ d, (3 * i + 5) % 16),
+                    _ => (c ^ (b | (!d)), (7 * i) % 16),
+                };
+                let tmp = d;
+                d = c;
+                c = b;
+                b = b.wrapping_add(
+                    a.wrapping_add(f)
+                        .wrapping_add(K[i])
+                        .wrapping_add(m[g])
+                        .rotate_left(S[i]),
+                );
+                a = tmp;
+            }
+            a0 = a0.wrapping_add(a);
+            b0 = b0.wrapping_add(b);
+            c0 = c0.wrapping_add(c);
+            d0 = d0.wrapping_add(d);
+        }
+        let mut out = String::with_capacity(32);
+        for v in [a0, b0, c0, d0] {
+            for b in v.to_le_bytes() {
+                out.push_str(&format!("{b:02x}"));
+            }
+        }
+        out
+    }
+
+    fn compute_ja3_ja4(hs: &[u8]) -> (String, String, String, Vec<u16>, Option<u16>, Option<String>) {
+        assert_eq!(hs[0], HS_CLIENT_HELLO);
+        let body = &hs[4..];
+        let ver = u16::from_be_bytes([body[0], body[1]]);
+        let sid_len = usize::from(body[34]);
+        let mut p = 35 + sid_len;
+        let cs_len = usize::from(u16::from_be_bytes([body[p], body[p + 1]]));
+        p += 2;
+        let mut ciphers = Vec::new();
+        for c in body[p..p + cs_len].chunks_exact(2) {
+            ciphers.push(u16::from_be_bytes([c[0], c[1]]));
+        }
+        p += cs_len;
+        let comp_len = usize::from(body[p]);
+        p += 1 + comp_len;
+        let ext_len = usize::from(u16::from_be_bytes([body[p], body[p + 1]]));
+        p += 2;
+        assert_eq!(p + ext_len, body.len());
+
+        let mut ext_ids = Vec::new();
+        let mut groups = Vec::new();
+        let mut points = Vec::new();
+        let mut sig_algs = Vec::new();
+        let mut first_alpn = None;
+        let mut has_sni = false;
+        let mut sni_found = None;
+        let mut rsl = None;
+        let mut max_ver = ver;
+
+        while p < body.len() {
+            let id = u16::from_be_bytes([body[p], body[p + 1]]);
+            let len = usize::from(u16::from_be_bytes([body[p + 2], body[p + 3]]));
+            let data = &body[p + 4..p + 4 + len];
+            ext_ids.push(id);
+            match id {
+                0x0000 => {
+                    has_sni = true;
+                    let hlen = usize::from(u16::from_be_bytes([data[3], data[4]]));
+                    sni_found = Some(std::str::from_utf8(&data[5..5 + hlen]).unwrap().to_owned());
+                }
+                0x000a => {
+                    let glen = usize::from(u16::from_be_bytes([data[0], data[1]]));
+                    for g in data[2..2 + glen].chunks_exact(2) {
+                        groups.push(u16::from_be_bytes([g[0], g[1]]));
+                    }
+                }
+                0x000b => {
+                    let plen = usize::from(data[0]);
+                    points.extend_from_slice(&data[1..1 + plen]);
+                }
+                0x000d => {
+                    let slen = usize::from(u16::from_be_bytes([data[0], data[1]]));
+                    for s in data[2..2 + slen].chunks_exact(2) {
+                        sig_algs.push(u16::from_be_bytes([s[0], s[1]]));
+                    }
+                }
+                0x0010 => {
+                    let alen = usize::from(data[2]);
+                    first_alpn = Some(std::str::from_utf8(&data[3..3 + alen]).unwrap().to_owned());
+                }
+                0x001c => {
+                    rsl = Some(u16::from_be_bytes([data[0], data[1]]));
+                }
+                0x002b => {
+                    let vlen = usize::from(data[0]);
+                    for v in data[1..1 + vlen].chunks_exact(2) {
+                        max_ver = max_ver.max(u16::from_be_bytes([v[0], v[1]]));
+                    }
+                }
+                _ => {}
+            }
+            p += 4 + len;
+        }
+
+        let join_u16 = |xs: &[u16]| {
+            xs.iter()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>()
+                .join("-")
+        };
+        let join_u8 = |xs: &[u8]| {
+            xs.iter()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>()
+                .join("-")
+        };
+        let ja3_str = format!(
+            "{},{},{},{},{}",
+            ver,
+            join_u16(&ciphers),
+            join_u16(&ext_ids),
+            join_u16(&groups),
+            join_u8(&points)
+        );
+        let ja3_md5 = md5_hex(ja3_str.as_bytes());
+
+        let ver_code = if max_ver == 0x0304 { "13" } else { "12" };
+        let sni_char = if has_sni { 'd' } else { 'i' };
+        let alpn_code = first_alpn
+            .as_deref()
+            .filter(|a| a.len() >= 2)
+            .map(|a| {
+                let b = a.as_bytes();
+                format!("{}{}", b[0] as char, b[b.len() - 1] as char)
+            })
+            .unwrap_or_else(|| "00".to_owned());
+        let ja4_a = format!(
+            "t{}{}{:02}{:02}{}",
+            ver_code,
+            sni_char,
+            ciphers.len(),
+            ext_ids.len(),
+            alpn_code
+        );
+        let mut sorted_ciphers: Vec<String> = ciphers.iter().map(|c| format!("{c:04x}")).collect();
+        sorted_ciphers.sort();
+        let ja4_b_hash = digest::digest(&SHA256, sorted_ciphers.join(",").as_bytes());
+        let ja4_b: String = ja4_b_hash
+            .as_ref()
+            .iter()
+            .take(6)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let mut sorted_exts: Vec<String> = ext_ids
+            .iter()
+            .copied()
+            .filter(|&e| e != 0x0000 && e != 0x0010)
+            .map(|e| format!("{e:04x}"))
+            .collect();
+        sorted_exts.sort();
+        let sig_hex: Vec<String> = sig_algs.iter().map(|s| format!("{s:04x}")).collect();
+        let ja4_c_raw = format!("{}_{}", sorted_exts.join(","), sig_hex.join(","));
+        let ja4_c_hash = digest::digest(&SHA256, ja4_c_raw.as_bytes());
+        let ja4_c: String = ja4_c_hash
+            .as_ref()
+            .iter()
+            .take(6)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let ja4 = format!("{ja4_a}_{ja4_b}_{ja4_c}");
+        (ja3_str, ja3_md5, ja4, ext_ids, rsl, sni_found)
+    }
+
     #[test]
-    fn firefox_client_hello_matches_exact_extension_order_ciphers_and_record_size() {
+    fn firefox_client_hello_matches_utls_hello_firefox_120_ja3_ja4_and_wire_length() {
+        let rng = SystemRandom::new();
         let name = ServerName::try_from("www.photonengine.com".to_owned()).unwrap();
         let alpns = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         let x25519 = [0x11u8; 32];
         let p256 = [0x04u8; 65];
         let rand = [0x22u8; 32];
         let sid = [0x33u8; 32];
-        let hs = build_firefox_client_hello(&name, &alpns, &x25519, &p256, &rand, &sid).unwrap();
-        // Record header (5) + handshake (512) == 517 bytes.
-        assert_eq!(hs.len(), 512);
-        assert_eq!(hs[0], HS_CLIENT_HELLO);
-        let body = &hs[4..];
-        assert_eq!(&body[0..2], &[0x03, 0x03]);
-        assert_eq!(body[34], 32);
-        let cs_len = usize::from(u16::from_be_bytes([body[67], body[68]]));
-        assert_eq!(cs_len, FIREFOX_CIPHER_SUITES.len() * 2);
-        let mut p = 69 + cs_len + 2;
-        let ext_len = usize::from(u16::from_be_bytes([body[p], body[p + 1]]));
-        p += 2;
-        assert_eq!(p + ext_len, body.len());
+        let hs = build_firefox_client_hello(&name, &alpns, &x25519, &p256, &rand, &sid, &rng)
+            .unwrap();
+        // Exact wire TLS record length emitted by refraction-networking/utls HelloFirefox_120
+        // for SNI "www.photonengine.com": 5-byte TLS record header + 663-byte handshake = 668 bytes.
+        assert_eq!(5 + hs.len(), 668);
 
-        let mut ext_ids = Vec::new();
-        let mut rsl = None;
-        let mut sni_found = None;
-        while p < body.len() {
-            let id = u16::from_be_bytes([body[p], body[p + 1]]);
-            let len = usize::from(u16::from_be_bytes([body[p + 2], body[p + 3]]));
-            let data = &body[p + 4..p + 4 + len];
-            ext_ids.push(id);
-            if id == 0x001c {
-                rsl = Some(u16::from_be_bytes([data[0], data[1]]));
-            }
-            if id == 0x0000 {
-                let hlen = usize::from(u16::from_be_bytes([data[3], data[4]]));
-                sni_found = Some(std::str::from_utf8(&data[5..5 + hlen]).unwrap().to_owned());
-            }
-            p += 4 + len;
-        }
+        let (ja3_str, ja3_md5, ja4, ext_ids, rsl, sni_found) = compute_ja3_ja4(&hs);
+        assert_eq!(
+            ja3_str,
+            "771,4865-4867-4866-49195-49199-52393-52392-49196-49200-49162-49161-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-34-51-43-13-45-28-65037,29-23-24-25-256-257,0"
+        );
+        // Verified directly against github.com/refraction-networking/utls v1.7.3 HelloFirefox_120:
+        assert_eq!(ja3_md5, "b5001237acdf006056b409cc433726b0");
+        assert_eq!(ja4, "t13d1715h2_5b57614c22b0_5c2c66f702b0");
         assert_eq!(
             ext_ids,
             vec![
                 0x0000, 0x0017, 0xff01, 0x000a, 0x000b, 0x0023, 0x0010, 0x0005, 0x0022, 0x0033,
-                0x002b, 0x000d, 0x002d, 0x001c, 0x001b, 0x0015
+                0x002b, 0x000d, 0x002d, 0x001c, 0xfe0d
             ]
         );
         assert_eq!(rsl, Some(0x4001));

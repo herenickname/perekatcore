@@ -506,7 +506,27 @@ pub fn local_ifindex(ip: IpAddr) -> io::Result<Option<u32>> {
     }
 }
 
-/// Subscriber to kernel interface link changes in the current network namespace.
+/// Resolve the active IPv4 address and interface index assigned to `name`.
+pub fn interface_ipv4(name: &str) -> io::Result<Option<(Ipv4Addr, u32)>> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::interface_ipv4(name)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = name;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Netlink event observed by [`LinkMonitor`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkEvent {
+    Link { ifindex: u32, up: bool },
+    AddrChange { ifindex: u32 },
+}
+
+/// Subscriber to kernel interface link and IPv4 address changes in the current network namespace.
 pub struct LinkMonitor {
     fd: std::os::fd::OwnedFd,
     #[cfg(target_os = "linux")]
@@ -526,7 +546,16 @@ impl LinkMonitor {
     /// Drain complete kernel datagrams until EAGAIN. An up notification is a
     /// hint to re-probe. Authentication and fresh path proof remain the owner's
     /// responsibility. ENOBUFS means events were lost; discard stale evidence.
-    pub fn drain(&mut self, callback: impl FnMut(u32, bool)) -> io::Result<()> {
+    pub fn drain(&mut self, mut callback: impl FnMut(u32, bool)) -> io::Result<()> {
+        self.drain_events(|event| {
+            if let LinkEvent::Link { ifindex, up } = event {
+                callback(ifindex, up);
+            }
+        })
+    }
+    /// Drain both link-state (`RTM_NEWLINK`/`RTM_DELLINK`) and IPv4 address
+    /// (`RTM_NEWADDR`/`RTM_DELADDR`) netlink notifications.
+    pub fn drain_events(&mut self, callback: impl FnMut(LinkEvent)) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         {
             linux::drain_links(self.fd.as_raw_fd(), &mut self.buffer, callback)

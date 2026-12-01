@@ -220,6 +220,8 @@ pub struct NetworkPath {
     pub quic: Option<QuicPath>,
     pub local: SocketAddr,
     pub peer: Option<SocketAddr>,
+    #[serde(default)]
+    pub interface: Option<String>,
     pub ifindex: Option<u32>,
     #[serde(default = "default_outer_mtu")]
     pub outer_mtu: u16,
@@ -443,6 +445,37 @@ impl Config {
         Ok(config)
     }
 
+    /// Resolve `paths[*].interface` into concrete local IPv4 addresses and interface
+    /// indices at daemon startup (waiting briefly for DHCP on cold boot).
+    pub fn resolve_path_interfaces(&mut self) -> io::Result<()> {
+        let mut resolved_any = false;
+        for p in &mut self.paths {
+            let Some(iface) = p.interface.clone() else {
+                continue;
+            };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            let (ip, ifindex) = loop {
+                if let Some(found) = perekat_linux_io::interface_ipv4(&iface)? {
+                    break found;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrNotAvailable,
+                        format!("no IPv4 address available on interface {iface}"),
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            };
+            p.local.set_ip(ip.into());
+            p.ifindex = Some(ifindex);
+            resolved_any = true;
+        }
+        if resolved_any {
+            self.validate()?;
+        }
+        Ok(())
+    }
+
     pub fn embedded_tls(&self) -> Option<&perekat_peer_tls::EmbeddedIdentity> {
         self.identity.as_ref()?.tls.as_ref()
     }
@@ -602,10 +635,24 @@ impl Config {
         let mut names = HashSet::new();
         let mut sockets = HashSet::new();
         for (i, p) in self.paths.iter().enumerate() {
+            if let Some(iface) = &p.interface {
+                if iface.is_empty()
+                    || iface.len() >= libc::IFNAMSIZ
+                    || iface
+                        .bytes()
+                        .any(|b| b == 0 || b == b'/' || b.is_ascii_whitespace())
+                {
+                    return Err(invalid("invalid path interface name"));
+                }
+                if !p.local.is_ipv4() {
+                    return Err(invalid("path.interface currently requires an IPv4 local endpoint"));
+                }
+            }
+            let dynamic_ip = p.interface.is_some() && p.local.ip().is_unspecified();
             if p.name.is_empty()
                 || !names.insert(&p.name)
                 || (p.transport != Transport::Gre
-                    && !sockets.insert((p.transport, p.local, p.ifindex)))
+                    && !sockets.insert((p.transport, p.local, p.ifindex, p.interface.as_deref())))
             {
                 return Err(invalid(
                     "path names and local socket bindings must be unique",
@@ -673,10 +720,12 @@ impl Config {
                     };
                     let unicast = |a: &std::net::Ipv4Addr| (1..224).contains(&a.octets()[0]);
                     if local.port() != 0
-                        || !unicast(local.ip())
+                        || (!dynamic_ip && !unicast(local.ip()))
                         || match p.peer {
                             Some(SocketAddr::V4(peer)) => {
-                                peer.port() != 0 || !unicast(peer.ip()) || local.ip() == peer.ip()
+                                peer.port() != 0
+                                    || !unicast(peer.ip())
+                                    || (!dynamic_ip && local.ip() == peer.ip())
                             }
                             Some(SocketAddr::V6(_)) => true,
                             None => !p.gre_autopeer,
@@ -796,7 +845,7 @@ impl Config {
                     || a == std::net::IpAddr::V4(own)
                     || a == std::net::IpAddr::V4(peer)
             };
-            if bad_ip(p.local.ip())
+            if (!dynamic_ip && bad_ip(p.local.ip()))
                 || (p.transport != Transport::Gre
                     && p.local.port() == 0
                     && self.role == Role::Server)
@@ -1085,5 +1134,44 @@ mod universal_defaults {
         assert!(off.shared_path() && !off.roaming_enabled());
         let explicit: Traffic = serde_json::from_str(r#"{"realtime_udp_ports":[50000]}"#).unwrap();
         assert!(!explicit.shared_path() && !explicit.roaming_enabled());
+    }
+
+    #[test]
+    fn path_interface_allows_unspecified_ipv4_and_rejects_bad_name() {
+        let mut cfg = serde_json::json!({
+            "role": "client",
+            "private_key_file": "/etc/perekat/client.key",
+            "peer_public_key": "0000000000000000000000000000000000000000000000000000000000000001",
+            "tun": {"name": "pk0", "local": "10.77.0.1", "peer": "10.77.0.2"},
+            "paths": [
+                {
+                    "name": "gre",
+                    "transport": "gre",
+                    "gre_key_file": "/etc/perekat/gre.key",
+                    "interface": "lima0",
+                    "local": "0.0.0.0:0",
+                    "peer": "203.0.113.10:0"
+                },
+                {
+                    "name": "tls443",
+                    "transport": "tls",
+                    "interface": "lima0",
+                    "local": "0.0.0.0:0",
+                    "peer": "203.0.113.10:443",
+                    "tls": {
+                        "ca_file": "/etc/perekat/ca.pem",
+                        "cert_file": "/etc/perekat/client.pem",
+                        "key_file": "/etc/perekat/client.key",
+                        "server_name": "example.com"
+                    }
+                }
+            ]
+        });
+        let valid: super::Config = serde_json::from_value(cfg.clone()).unwrap();
+        assert!(valid.validate().is_ok());
+
+        cfg["paths"][0]["interface"] = serde_json::json!("bad/if");
+        let invalid: super::Config = serde_json::from_value(cfg).unwrap();
+        assert!(invalid.validate().is_err());
     }
 }

@@ -676,6 +676,52 @@ pub(super) fn create_tun(cfg: &TunConfig, requested: Option<bool>) -> io::Result
     })
 }
 
+pub(super) fn interface_ipv4(name: &str) -> io::Result<Option<(Ipv4Addr, u32)>> {
+    let c_name = std::ffi::CString::new(name)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid interface name"))?;
+    let ifindex = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
+    if ifindex == 0 {
+        return Ok(None);
+    }
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    struct Guard(*mut libc::ifaddrs);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            unsafe { libc::freeifaddrs(self.0) };
+        }
+    }
+    let _guard = Guard(head);
+    let mut fallback = None;
+    let mut cur = head;
+    while !cur.is_null() {
+        let ifa = unsafe { &*cur };
+        cur = ifa.ifa_next;
+        if ifa.ifa_name.is_null() || ifa.ifa_addr.is_null() {
+            continue;
+        }
+        let ifname = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) };
+        if ifname.to_bytes() != name.as_bytes() {
+            continue;
+        }
+        if unsafe { (*ifa.ifa_addr).sa_family as i32 } != libc::AF_INET {
+            continue;
+        }
+        let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
+        let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+        if ip.is_unspecified() || ip.is_multicast() {
+            continue;
+        }
+        if !ip.is_loopback() && !ip.is_link_local() {
+            return Ok(Some((ip, ifindex)));
+        }
+        fallback.get_or_insert(ip);
+    }
+    Ok(fallback.map(|ip| (ip, ifindex)))
+}
+
 pub(super) fn link_monitor() -> io::Result<LinkMonitor> {
     let fd = socket(
         libc::AF_NETLINK,
@@ -683,10 +729,10 @@ pub(super) fn link_monitor() -> io::Result<LinkMonitor> {
         libc::NETLINK_ROUTE,
     )?;
     // SAFETY: bind a zero-initialized Linux sockaddr_nl. The kernel assigns the
-    // listener's port ID and subscribes it to the link multicast group.
+    // listener's port ID and subscribes it to link and IPv4 address multicast groups.
     let mut local: libc::sockaddr_nl = unsafe { mem::zeroed() };
     local.nl_family = libc::AF_NETLINK as _;
-    local.nl_groups = libc::RTMGRP_LINK as u32;
+    local.nl_groups = (libc::RTMGRP_LINK | libc::RTMGRP_IPV4_IFADDR) as u32;
     checked(unsafe {
         libc::bind(
             fd.as_raw_fd(),
@@ -754,7 +800,7 @@ fn attr_state(data: &[u8], change: u16) -> io::Result<Option<(u32, bool)>> {
 pub(super) fn drain_links(
     raw: RawFd,
     buffer: &mut [u8],
-    mut callback: impl FnMut(u32, bool),
+    mut callback: impl FnMut(crate::LinkEvent),
 ) -> io::Result<()> {
     loop {
         // SAFETY: kernel writes into the mutable slice and returns the sender's
@@ -802,7 +848,14 @@ pub(super) fn drain_links(
             let change = u16::from_ne_bytes(bytes[4..6].try_into().unwrap());
             if change == libc::RTM_NEWLINK || change == libc::RTM_DELLINK {
                 if let Some((index, up)) = attr_state(&bytes[16..length], change)? {
-                    callback(index, up);
+                    callback(crate::LinkEvent::Link { ifindex: index, up });
+                }
+            } else if (change == libc::RTM_NEWADDR || change == libc::RTM_DELADDR)
+                && length >= 24
+            {
+                let ifindex = u32::from_ne_bytes(bytes[20..24].try_into().unwrap());
+                if ifindex > 0 {
+                    callback(crate::LinkEvent::AddrChange { ifindex });
                 }
             } else if change == libc::NLMSG_OVERRUN as u16 {
                 return Err(io::Error::from_raw_os_error(libc::ENOBUFS));

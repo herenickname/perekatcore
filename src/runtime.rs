@@ -1,5 +1,5 @@
 use crate::binding::Binding;
-use crate::config::{Config, Role, Transport};
+use crate::config::{Config, NetworkPath, Role, Transport};
 use crate::edge6;
 use crate::fec::{self, Scope};
 use crate::fec_budget::{self, Budget};
@@ -9,8 +9,9 @@ use crate::{arq, compact};
 use crate::{packet, Result};
 use perekat_linux_io::GreSocket;
 use perekat_linux_io::{
-    local_ifindex, wait_readable, BatchPacketError, BoundUdp, LinkMonitor, RingEndpoint, RingFrame,
-    SocketBuffers, Tun, TunConfig, UdpBatch, UdpConfig, MAX_POLL_FDS, UDP_BATCH_SIZE,
+    interface_ipv4, local_ifindex, wait_readable, BatchPacketError, BoundUdp, LinkEvent,
+    LinkMonitor, RingEndpoint, RingFrame, SocketBuffers, Tun, TunConfig, UdpBatch, UdpConfig,
+    MAX_POLL_FDS, UDP_BATCH_SIZE,
 };
 use perekat_path_policy::{
     Config as PolicyConfig, Delivery, PathId, PathKey, Policy, Route, TrafficClass,
@@ -512,6 +513,7 @@ struct Engine {
     rekey_requested: bool,
     next_probe: Instant,
     next_stats: Instant,
+    next_addr_check: Instant,
     gre_observation: Option<Instant>,
     pmtu_feedback_window: Instant,
     pmtu_feedback_count: u8,
@@ -524,6 +526,131 @@ struct Engine {
     flow_affinity: crate::scheduler::Affinities,
     fec: Option<FecState>,
     arq: Option<Box<ArqState>>,
+}
+
+fn open_path_socket(
+    cfg: &Config,
+    path: &NetworkPath,
+    identity: &Identity,
+    gre_bindings: Option<&mut std::collections::HashSet<(std::net::Ipv4Addr, std::net::Ipv4Addr, u32)>>,
+) -> Result<PathSocket> {
+    let physical_ifindex = match path.ifindex {
+        Some(i) => Some(i),
+        None => local_ifindex(path.local.ip())?,
+    };
+    let (carrier, socket, remote, local, buffers) = match path.transport {
+        Transport::Udp => {
+            let udp = BoundUdp::bind(&UdpConfig {
+                local: path.local,
+                ifindex: path.ifindex,
+                recv_buffer: 8 << 20,
+                send_buffer: 8 << 20,
+            })?;
+            let local = udp.local_addr()?;
+            let buffers = udp.buffers();
+            (
+                None,
+                PathIo::Udp(udp.into_socket()),
+                path.peer,
+                local,
+                buffers,
+            )
+        }
+        Transport::Tls => {
+            let (link, ring) = crate::tls_path::TlsLink::start(
+                path,
+                cfg.role,
+                cfg.overhead(),
+                cfg.embedded_tls(),
+            )?;
+            let local = link.carrier.local_addr();
+            let buffers = SocketBuffers {
+                recv_buffer: 4 << 20,
+                send_buffer: 4 << 20,
+            };
+            (
+                Some(CarrierLink::Tls(link)),
+                PathIo::Ring(ring),
+                Some(path.peer.unwrap_or(local)),
+                local,
+                buffers,
+            )
+        }
+        Transport::Quic => {
+            let (link, ring) =
+                crate::quic_path::QuicLink::start(path, cfg.role, cfg.embedded_tls())?;
+            let local = link.local_addr();
+            let buffers = SocketBuffers {
+                recv_buffer: 8 << 20,
+                send_buffer: 8 << 20,
+            };
+            (
+                Some(CarrierLink::Quic(link)),
+                PathIo::Ring(ring),
+                Some(path.peer.unwrap_or(local)),
+                local,
+                buffers,
+            )
+        }
+        Transport::Gre => {
+            let (SocketAddr::V4(local), std::net::IpAddr::V4(remote)) = (
+                path.local,
+                path.peer
+                    .map(|addr| addr.ip())
+                    .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into()),
+            ) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "GRE requires a fixed IPv4 pair",
+                )
+                .into());
+            };
+            let index = physical_ifindex
+                .ok_or_else(|| io::Error::from(io::ErrorKind::AddrNotAvailable))?;
+            if let Some(seen) = gre_bindings {
+                if !seen.insert((*local.ip(), remote, index)) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        "duplicate GRE IPv4 pair on resolved interface",
+                    )
+                    .into());
+                }
+            }
+            let key = cfg.gre_secret(path, identity)?;
+            let gre = GreSocket::bind_sealed(
+                *local.ip(),
+                remote,
+                index,
+                &key,
+                cfg.role == Role::Client,
+            )?;
+            let buffers = gre.buffers();
+            (None, PathIo::Gre(gre), path.peer, path.local, buffers)
+        }
+    };
+    Ok(PathSocket {
+        inner_tx: 0,
+        inner_rx: 0,
+        carrier,
+        local,
+        segment_retry: None,
+        padding: Default::default(),
+        compact: Default::default(),
+        socket,
+        overhead: path.overhead(cfg.overhead()),
+        binding: Binding::new(remote, Instant::now()),
+        recv_buffer: buffers.recv_buffer,
+        send_buffer: buffers.send_buffer,
+        ifindex: physical_ifindex,
+        link_down: false,
+        receipts: Receipts::default(),
+        health_peer: None,
+        health_sends: Default::default(),
+        fec_peer: None,
+        dual_fec_peer: None,
+        arq_peer: None,
+        hybrid_peer: None,
+    })
 }
 
 fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
@@ -548,127 +675,7 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
     let mut policy = Policy::new(policy_config, 1)?;
     let mut gre_bindings = std::collections::HashSet::new();
     for (i, path) in cfg.paths.iter().enumerate() {
-        let physical_ifindex = match path.ifindex {
-            Some(i) => Some(i),
-            None => local_ifindex(path.local.ip())?,
-        };
-        let (carrier, socket, remote, local, buffers) = match path.transport {
-            Transport::Udp => {
-                let udp = BoundUdp::bind(&UdpConfig {
-                    local: path.local,
-                    ifindex: path.ifindex,
-                    recv_buffer: 8 << 20,
-                    send_buffer: 8 << 20,
-                })?;
-                let local = udp.local_addr()?;
-                let buffers = udp.buffers();
-                (
-                    None,
-                    PathIo::Udp(udp.into_socket()),
-                    path.peer,
-                    local,
-                    buffers,
-                )
-            }
-            Transport::Tls => {
-                let (link, ring) = crate::tls_path::TlsLink::start(
-                    path,
-                    cfg.role,
-                    cfg.overhead(),
-                    cfg.embedded_tls(),
-                )?;
-                let local = link.carrier.local_addr();
-                let buffers = SocketBuffers {
-                    recv_buffer: 4 << 20,
-                    send_buffer: 4 << 20,
-                };
-                (
-                    Some(CarrierLink::Tls(link)),
-                    PathIo::Ring(ring),
-                    Some(path.peer.unwrap_or(local)),
-                    local,
-                    buffers,
-                )
-            }
-            Transport::Quic => {
-                let (link, ring) =
-                    crate::quic_path::QuicLink::start(path, cfg.role, cfg.embedded_tls())?;
-                let local = link.local_addr();
-                let buffers = SocketBuffers {
-                    recv_buffer: 8 << 20,
-                    send_buffer: 8 << 20,
-                };
-                (
-                    Some(CarrierLink::Quic(link)),
-                    PathIo::Ring(ring),
-                    Some(path.peer.unwrap_or(local)),
-                    local,
-                    buffers,
-                )
-            }
-            Transport::Gre => {
-                let (SocketAddr::V4(local), std::net::IpAddr::V4(remote)) = (
-                    path.local,
-                    path.peer
-                        .map(|addr| addr.ip())
-                        .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into()),
-                ) else {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "GRE requires a fixed IPv4 pair",
-                    )
-                    .into());
-                };
-                let index = physical_ifindex
-                    .ok_or_else(|| io::Error::from(io::ErrorKind::AddrNotAvailable))?;
-                if !gre_bindings.insert((*local.ip(), remote, index)) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::AddrInUse,
-                        "duplicate GRE IPv4 pair on resolved interface",
-                    )
-                    .into());
-                }
-                let key = cfg.gre_secret(path, &identity)?;
-                let gre = GreSocket::bind_sealed(
-                    *local.ip(),
-                    remote,
-                    index,
-                    &key,
-                    cfg.role == Role::Client,
-                )?;
-                let buffers = gre.buffers();
-                (
-                    None,
-                    PathIo::Gre(gre),
-                    path.peer,
-                    path.local,
-                    buffers,
-                )
-            }
-        };
-        sockets.push(PathSocket {
-            inner_tx: 0,
-            inner_rx: 0,
-            carrier,
-            local,
-            segment_retry: None,
-            padding: Default::default(),
-            compact: Default::default(),
-            socket,
-            overhead: path.overhead(cfg.overhead()),
-            binding: Binding::new(remote, Instant::now()),
-            recv_buffer: buffers.recv_buffer,
-            send_buffer: buffers.send_buffer,
-            ifindex: physical_ifindex,
-            link_down: false,
-            receipts: Receipts::default(),
-            health_peer: None,
-            health_sends: Default::default(),
-            fec_peer: None,
-            dual_fec_peer: None,
-            arq_peer: None,
-            hybrid_peer: None,
-        });
+        sockets.push(open_path_socket(&cfg, path, &identity, Some(&mut gre_bindings))?);
         let delivery = match path.transport {
             Transport::Udp | Transport::Gre | Transport::Quic => Delivery::Datagram,
             Transport::Tls => Delivery::OrderedStream,
@@ -782,6 +789,7 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
         rekey_requested: false,
         next_probe: now,
         next_stats: now,
+        next_addr_check: now + Duration::from_secs(5),
         gre_observation: None,
         pmtu_feedback_window: now,
         pmtu_feedback_count: 0,
@@ -1402,6 +1410,10 @@ impl Engine {
         }
         self.handshake_tick(now, wire)?;
         let periodic = now >= self.next_probe;
+        if now >= self.next_addr_check {
+            self.next_addr_check = now + Duration::from_secs(5);
+            let _ = self.rebind_changed_interfaces(now)?;
+        }
         if periodic {
             self.sync_gre_peers(now)?;
             self.next_probe = now + PROBE_INTERVAL;
@@ -4057,22 +4069,101 @@ impl Engine {
         }
         Ok(())
     }
-    fn link_events(&mut self, now: Instant, out: &mut [u8]) -> Result<()> {
+    fn rebind_changed_interfaces(&mut self, now: Instant) -> Result<bool> {
+        let mut rebound = false;
+        for i in 0..self.cfg.paths.len() {
+            let Some(iface) = self.cfg.paths[i].interface.clone() else {
+                continue;
+            };
+            let found = match interface_ipv4(&iface) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            match found {
+                None => {
+                    if !self.sockets[i].link_down {
+                        self.sockets[i].link_down = true;
+                        let key = self.policy.key(i as PathId).unwrap();
+                        self.policy.hard_down(key)?;
+                    }
+                }
+                Some((new_ip, new_ifindex)) => {
+                    let old_ip = self.cfg.paths[i].local.ip();
+                    let old_ifindex = self.sockets[i].ifindex;
+                    if old_ip != std::net::IpAddr::V4(new_ip) || old_ifindex != Some(new_ifindex) {
+                        let key = self.policy.key(i as PathId).unwrap();
+                        self.policy.hard_down(key)?;
+                        self.cfg.paths[i].local.set_ip(new_ip.into());
+                        self.cfg.paths[i].ifindex = Some(new_ifindex);
+                        match open_path_socket(&self.cfg, &self.cfg.paths[i], &self.identity, None)
+                        {
+                            Ok(fresh) => {
+                                eprintln!(
+                                    "perekat: rebound path {} ({}) {} -> {}",
+                                    self.cfg.paths[i].name, iface, old_ip, new_ip
+                                );
+                                self.sockets[i] = fresh;
+                                self.policy.reset_path(
+                                    key,
+                                    self.cfg.paths[i].policy_ceiling(self.cfg.overhead()),
+                                )?;
+                                self.next_probe = now;
+                                rebound = true;
+                            }
+                            Err(err) => {
+                                eprintln!(
+                                    "perekat: rebind path {} ({}) to {} deferred: {}",
+                                    self.cfg.paths[i].name, iface, new_ip, err
+                                );
+                                self.cfg.paths[i].local.set_ip(old_ip);
+                                self.cfg.paths[i].ifindex = old_ifindex;
+                                self.sockets[i].link_down = true;
+                            }
+                        }
+                    } else if self.sockets[i].link_down {
+                        self.sockets[i].link_down = false;
+                        let key = self.policy.key(i as PathId).unwrap();
+                        self.policy.reset_path(
+                            key,
+                            self.cfg.paths[i].policy_ceiling(self.cfg.overhead()),
+                        )?;
+                        self.next_probe = now;
+                    }
+                }
+            }
+        }
+        if rebound {
+            self.refresh_mtu(now)?;
+        }
+        Ok(rebound)
+    }
+
+    fn link_events(&mut self, now: Instant, out: &mut [u8]) -> Result<bool> {
         let mut changed = [None; 8];
         let mut saw_down = [false; 8];
+        let mut addr_changed = false;
         let sockets = &self.sockets;
-        let event = self.links.drain(|index, up| {
-            for (i, s) in sockets.iter().enumerate() {
-                if s.ifindex == Some(index) {
-                    saw_down[i] |= !up;
-                    changed[i] = Some(up);
+        let event = self.links.drain_events(|ev| match ev {
+            LinkEvent::Link { ifindex, up } => {
+                for (i, s) in sockets.iter().enumerate() {
+                    if s.ifindex == Some(ifindex) {
+                        saw_down[i] |= !up;
+                        changed[i] = Some(up);
+                        if up {
+                            addr_changed = true;
+                        }
+                    }
                 }
+            }
+            LinkEvent::AddrChange { .. } => {
+                addr_changed = true;
             }
         });
         if let Err(e) = event {
             if e.raw_os_error() != Some(libc::ENOBUFS) {
                 return Err(e.into());
             }
+            addr_changed = true;
             for i in 0..self.sockets.len() {
                 let key = self.policy.key(i as PathId).unwrap();
                 self.policy.hard_down(key)?;
@@ -4109,7 +4200,13 @@ impl Engine {
                 self.next_probe = now;
             }
         }
-        self.refresh_mtu(now)
+        let rebound = if addr_changed {
+            self.rebind_changed_interfaces(now)?
+        } else {
+            false
+        };
+        self.refresh_mtu(now)?;
+        Ok(rebound)
     }
     fn write_stats(&mut self, now: Instant, running: bool) -> Result<()> {
         if self.cfg.stats_file.is_none() {
@@ -4208,10 +4305,11 @@ fn write_atomic(path: &Path, value: &serde_json::Value) -> Result<()> {
     result
 }
 
-pub fn run(cfg: Config, identity: Identity) -> Result<()> {
+pub fn run(mut cfg: Config, identity: Identity) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(libc::SIGTERM, Arc::clone(&stop))?;
     signal_hook::flag::register(libc::SIGINT, Arc::clone(&stop))?;
+    cfg.resolve_path_interfaces()?;
     let mut e = new_engine(cfg, identity)?;
     let _socks = crate::proxy::Socks::start(&e.cfg)?;
     let mut queue = e
@@ -4349,8 +4447,8 @@ pub fn run(cfg: Config, identity: Identity) -> Result<()> {
                 },
             )?;
         }
-        if ready[n - 1] {
-            e.link_events(Instant::now(), &mut out)?;
+        if ready[n - 1] && e.link_events(Instant::now(), &mut out)? {
+            continue;
         }
         for i in 0..e.sockets.len() {
             if !ready[sock_offset + i] {

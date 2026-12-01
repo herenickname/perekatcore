@@ -8,7 +8,7 @@ use std::{
     fs, io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
-    sync::Mutex,
+    sync::{Mutex, RwLock},
     time::{Duration, Instant},
 };
 
@@ -130,8 +130,10 @@ pub fn kernel_policy(cfg: &Config) -> io::Result<Option<ClientPolicy>> {
 pub struct Policy {
     pub config: RoutingConfig,
     table: String,
-    // The DNS worker holds this lock through the nft transaction and memory update.
-    hints: Mutex<HashMap<(Ipv4Addr, Ipv4Addr, bool), Instant>>,
+    // Serializes nft transactions and memory commits across DNS workers without
+    // stalling Split-TCP accept readers on the single-threaded mux loop.
+    nft_lock: Mutex<()>,
+    hints: RwLock<HashMap<(Ipv4Addr, Ipv4Addr, bool), Instant>>,
 }
 impl Policy {
     pub fn new(config: RoutingConfig, tun: &str) -> io::Result<Self> {
@@ -174,7 +176,8 @@ impl Policy {
         Ok(Self {
             config,
             table,
-            hints: Mutex::new(hints),
+            nft_lock: Mutex::new(()),
+            hints: RwLock::new(hints),
         })
     }
     pub fn direct_name(&self, name: &str) -> bool {
@@ -207,7 +210,7 @@ impl Policy {
         (direct.is_some() || tunnel.is_some()).then_some(direct > tunnel)
     }
     pub fn direct_hint(&self, client: Ipv4Addr, ip: Ipv4Addr) -> bool {
-        let h = self.hints.lock().unwrap();
+        let h = self.hints.read().unwrap();
         let live = |direct| {
             h.get(&(client, ip, direct))
                 .is_some_and(|t| *t > Instant::now())
@@ -240,27 +243,34 @@ impl DnsPolicy for Policy {
             return Ok(());
         };
         let set = if direct { "dns_direct" } else { "dns_tunnel" };
-        let mut hints = self
-            .hints
+        let _tx = self
+            .nft_lock
             .lock()
             .map_err(|_| io::Error::other("DNS policy lock"))?;
         let now = Instant::now();
-        hints.retain(|_, t| *t > now);
-        let mut updates = BTreeMap::new();
-        for &(ip, ttl) in records {
-            let ttl = Duration::from_secs(u64::from(ttl.max(1)));
-            let expiry = now + ttl;
-            let cached = hints.get(&(client, ip, direct)).copied().unwrap_or(now);
-            let end = updates.entry(ip).or_insert(cached);
-            *end = (*end).max(expiry);
-        }
-        let new_keys = updates
-            .keys()
-            .filter(|ip| !hints.contains_key(&(client, **ip, direct)))
-            .count();
-        if hints.len() + new_keys > 65536 {
-            return Err(io::Error::other("DNS policy set full"));
-        }
+        let updates = {
+            let mut hints = self
+                .hints
+                .write()
+                .map_err(|_| io::Error::other("DNS policy lock"))?;
+            hints.retain(|_, t| *t > now);
+            let mut updates = BTreeMap::new();
+            for &(ip, ttl) in records {
+                let ttl = Duration::from_secs(u64::from(ttl.max(1)));
+                let expiry = now + ttl;
+                let cached = hints.get(&(client, ip, direct)).copied().unwrap_or(now);
+                let end = updates.entry(ip).or_insert(cached);
+                *end = (*end).max(expiry);
+            }
+            let new_keys = updates
+                .keys()
+                .filter(|ip| !hints.contains_key(&(client, **ip, direct)))
+                .count();
+            if hints.len() + new_keys > 65536 {
+                return Err(io::Error::other("DNS policy set full"));
+            }
+            updates
+        };
         let mut script = String::new();
         for (ip, expiry) in &updates {
             let ms = expiry.saturating_duration_since(now).as_millis();
@@ -279,6 +289,10 @@ impl DnsPolicy for Policy {
                 String::from_utf8_lossy(&out.stderr).into_owned(),
             ));
         }
+        let mut hints = self
+            .hints
+            .write()
+            .map_err(|_| io::Error::other("DNS policy lock"))?;
         for (ip, expiry) in updates {
             hints.insert((client, ip, direct), expiry);
         }

@@ -133,7 +133,7 @@ sudo unshare --net --mount --propagation private bash -ec '
 
 ## Managed deployment
 
-Generate the pair once. Use the IPv4 addresses assigned to the two hosts and their Linux interface names. For a server behind NAT, pass its public address with `--server-endpoint`. If the server uses another IPv4 address for outbound NAT, pass `--egress-ip`.
+Generate the pair once. Use the IPv4 addresses assigned to the two hosts and their Linux interface names. For a server behind NAT, pass its public address with `--server-endpoint`. If the server uses another IPv4 address for outbound NAT, pass `--egress-ip`. Pass `--sni DOMAIN` to customize the TLS/QUIC certificate SAN and `server_name` (defaults to `perekat.internal`).
 
 ```bash
 perekatd init --out nodes \

@@ -13,7 +13,7 @@ use std::{
     path::Path,
 };
 
-pub const USAGE:&str="perekatd init --out DIR --client-ip IP --server-ip IP --lan-interface IFACE --lan-cidr CIDR --server-interface IFACE [--egress-ip IP] [--server-endpoint IP]\nperekatd install --config FILE\nperekatd status --config FILE";
+pub const USAGE:&str="perekatd init --out DIR --client-ip IP --server-ip IP --lan-interface IFACE --lan-cidr CIDR --server-interface IFACE [--egress-ip IP] [--server-endpoint IP] [--sni DOMAIN]\nperekatd install --config FILE\nperekatd status --config FILE";
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut f = fs::OpenOptions::new()
@@ -39,6 +39,7 @@ pub fn init(args: &[String]) -> Result<()> {
                     | "--lan-cidr"
                     | "--server-interface"
                     | "--egress-ip"
+                    | "--sni"
             )
             || opts.insert(pair[0].as_str(), pair[1].as_str()).is_some()
         {
@@ -66,6 +67,19 @@ pub fn init(args: &[String]) -> Result<()> {
         .map(|s| s.parse())
         .transpose()?
         .unwrap_or(server_ip);
+    let server_sni = opts.get("--sni").copied().unwrap_or("perekat.internal");
+    if server_sni.is_empty()
+        || server_sni.len() > 253
+        || !server_sni.split('.').all(|s| {
+            !s.is_empty()
+                && s.len() <= 63
+                && !s.starts_with('-')
+                && !s.ends_with('-')
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return Err("invalid --sni hostname".into());
+    }
     let mut ca_params = CertificateParams::default();
     ca_params.distinguished_name = DistinguishedName::new();
     ca_params
@@ -77,7 +91,7 @@ pub fn init(args: &[String]) -> Result<()> {
     let ca = ca_params.self_signed(&ca_key)?;
     let leaf = |server| -> Result<_> {
         let name = if server {
-            "perekat.internal"
+            server_sni
         } else {
             "client.perekat.internal"
         };
@@ -128,8 +142,8 @@ pub fn init(args: &[String]) -> Result<()> {
             if client {
                 quic["peer"] = format!("{peer}:443").into();
                 tls["peer"] = format!("{peer}:443").into();
-                quic["quic"]["server_name"] = "perekat.internal".into();
-                tls["tls"]["server_name"] = "perekat.internal".into();
+                quic["quic"]["server_name"] = server_sni.into();
+                tls["tls"]["server_name"] = server_sni.into();
                 gre_path["peer"] = format!("{peer}:0").into();
             } else {
                 gre_path["gre_autopeer"] = true.into();
@@ -371,7 +385,8 @@ WantedBy=multi-user.target
                 for f in fs::read_dir(&tmp)? {
                     let f = f?;
                     if f.file_name() != "perekatd"
-                        && fs::read(f.path())? != fs::read(live.join(f.file_name()))?
+                        && fs::read(live.join(f.file_name())).ok().as_deref()
+                            != Some(fs::read(f.path())?.as_slice())
                     {
                         return Err("installed settings differ; edit /etc/perekat/installed/node.json and install that file".into());
                     }

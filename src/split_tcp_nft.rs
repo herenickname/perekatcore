@@ -217,15 +217,18 @@ impl SplitTcpNft {
     }
 
     pub fn uninstall(&mut self) {
-        if !self.enabled || !self.installed {
+        if !self.enabled {
             return;
         }
         if let Some(t) = &self.policy_table {
+            if !self.installed {
+                return;
+            }
             if let Err(e) = run_nft(&format!("destroy element inet {t} intercept {{ tcp }}\n")) {
                 eprintln!("perekat split-tcp disable: {e}");
                 return;
             }
-        } else {
+        } else if self.installed || table_exists() {
             let _ = run_nft(&format!("delete table ip {TABLE_NAME}\n"));
         }
         self.installed = false;

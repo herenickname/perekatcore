@@ -277,6 +277,10 @@ impl Lease {
                         "forward_guard",
                         format!("meta iif {p} meta nfproto ipv6 drop"),
                     ));
+                    rules.push((
+                        "classify",
+                        format!("{lan} fib daddr type {{ local, broadcast, multicast }} return"),
+                    ));
                     if !policy.peers.is_empty() {
                         rules.push((
                             "classify",
@@ -322,7 +326,9 @@ impl Lease {
                     }
                     rules.push((
                         "commit_mark",
-                        format!("{lan} ct direction original ct mark set meta mark"),
+                        format!(
+                            "{lan} meta mark {{ {DIRECT}, {TUNNEL} }} ct direction original ct mark set meta mark"
+                        ),
                     ));
                     rules.push((
                         "forward_guard",
@@ -1020,6 +1026,9 @@ impl Gateway {
                 fs::write(format!("/proc/sys/net/ipv4/conf/{iface}/{key}"), val)?;
             }
         }
+        // The /32 macvlan alias shares its LAN subnet route with `parent`;
+        // loose RPF (2) overrides strict rp_filter=1 without disabling RPF.
+        fs::write(format!("/proc/sys/net/ipv4/conf/{name}/rp_filter"), "2")?;
         if require_address(&name, ipv4).is_err() {
             ip(&["addr", "add", &format!("{ipv4}/32"), "dev", &name])?;
         }

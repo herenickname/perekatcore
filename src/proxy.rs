@@ -216,7 +216,9 @@ async fn socks_connect(
             let resolver = dns.ok_or(io::ErrorKind::Unsupported)?;
             tokio::task::spawn_blocking(move || resolver.lookup(&name))
                 .await
-                .map_err(io::Error::other)??[0]
+                .map_err(io::Error::other)??
+                .first()
+                .ok_or(io::ErrorKind::NotFound)?
                 .0
         }
         _ => return Err(io::ErrorKind::Unsupported.into()),

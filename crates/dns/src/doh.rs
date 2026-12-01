@@ -88,16 +88,24 @@ impl Client {
                     .await?;
                 let h2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
                 let io = TokioIo::new(stream);
-                let host = format!("{}:{}", self.host.as_ref(), state.config.upstream.port());
+                let port = state.config.upstream.port();
+                let authority = if port == 443 {
+                    self.host.as_ref().to_owned()
+                } else {
+                    format!("{}:{port}", self.host.as_ref())
+                };
                 let uri = if h2 {
-                    format!("https://{host}/dns-query")
+                    format!("https://{authority}/dns-query")
                 } else {
                     "/dns-query".into()
                 };
-                let request = Request::post(uri)
-                    .header(header::HOST, host)
+                let mut builder = Request::post(uri)
                     .header(header::CONTENT_TYPE, "application/dns-message")
-                    .header(header::ACCEPT, "application/dns-message")
+                    .header(header::ACCEPT, "application/dns-message");
+                if !h2 {
+                    builder = builder.header(header::HOST, authority);
+                }
+                let request = builder
                     .body(Full::new(Bytes::copy_from_slice(req)))
                     .map_err(io::Error::other)?;
                 let response = if h2 {
@@ -118,6 +126,8 @@ impl Client {
                         .headers()
                         .get(header::CONTENT_TYPE)
                         .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.split(';').next())
+                        .map(str::trim)
                         .is_some_and(|v| v.eq_ignore_ascii_case("application/dns-message"))
                 {
                     return Err(invalid("unexpected DoH response"));

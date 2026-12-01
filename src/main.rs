@@ -129,7 +129,9 @@ fn command() -> Result<()> {
             Ok(())
         }
         ("check-config", "--config") => {
-            let config = Config::load(Path::new(path))?;
+            let mut config = Config::load(Path::new(path))?;
+            #[cfg(target_os = "linux")]
+            config.resolve_path_interfaces()?;
             for dns in config.dns.iter().chain(config.routing.iter().filter_map(|r| r.direct_dns.as_ref())) {
                 dns.check_upstream()?;
             }

@@ -147,6 +147,21 @@ fn blocked(e: &io::Error) -> bool {
 }
 
 #[cfg(target_os = "linux")]
+fn enable_quickack(tcp: &TcpStream) {
+    const TCP_QUICKACK: libc::c_int = 12;
+    let one: libc::c_int = 1;
+    unsafe {
+        libc::setsockopt(
+            tcp.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            TCP_QUICKACK,
+            (&one as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn tune_wan_tcp(tcp: &TcpStream) {
     const TCP_CONGESTION: libc::c_int = 13;
     const TCP_NOTSENT_LOWAT: libc::c_int = 25;
@@ -172,6 +187,7 @@ fn tune_wan_tcp(tcp: &TcpStream) {
             bbr.len() as libc::socklen_t,
         );
     }
+    enable_quickack(tcp);
 }
 
 struct Worker {
@@ -642,6 +658,8 @@ impl Worker {
                         })
                     }
                     Ok(_) => {
+                        #[cfg(target_os = "linux")]
+                        enable_quickack(tcp);
                         conn.process_new_packets().map_err(|_| {
                             if generation == 0 {
                                 End::Auth

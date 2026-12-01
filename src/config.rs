@@ -185,6 +185,8 @@ pub struct TlsPath {
     pub connections: Option<u8>,
     #[serde(default)]
     pub alpn: Option<Vec<String>>,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -707,6 +709,13 @@ impl Config {
                         return Err(invalid(
                             "alpn must contain 1 to 8 non-empty entries up to 255 bytes",
                         ));
+                    }
+                    if tls
+                        .fingerprint
+                        .as_deref()
+                        .is_some_and(|f| !matches!(f, "firefox" | "rustls"))
+                    {
+                        return Err(invalid("tls.fingerprint must be \"firefox\" or \"rustls\""));
                     }
                     let path_overhead = p.overhead(self.overhead());
                     let ceiling = p.policy_ceiling(self.overhead());

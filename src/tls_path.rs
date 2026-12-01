@@ -1,7 +1,7 @@
 //! In-process RingBridge link between the Engine event loop and the TLS carrier worker.
 use crate::config::{NetworkPath, Role};
 use perekat_linux_io::{local_ifindex, RingEndpoint};
-use perekat_tls_carrier::{Carrier, Config, Mode};
+use perekat_tls_carrier::{Carrier, Config, Fingerprint, Mode};
 use std::{ffi::CStr, io};
 
 pub struct TlsLink {
@@ -53,6 +53,16 @@ pub fn settings(path: &NetworkPath, role: Role, overhead: u16) -> io::Result<Con
         .transpose()?;
     let path_overhead = path.overhead(overhead);
     let max_plain = path.policy_ceiling(overhead).saturating_sub(path_overhead);
+    let fingerprint = match tls.fingerprint.as_deref() {
+        None | Some("firefox") => Fingerprint::Firefox,
+        Some("rustls") => Fingerprint::Rustls,
+        Some(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "tls.fingerprint must be \"firefox\" or \"rustls\"",
+            ))
+        }
+    };
     Ok(Config {
         mode,
         bind: path.local,
@@ -65,6 +75,7 @@ pub fn settings(path: &NetworkPath, role: Role, overhead: u16) -> io::Result<Con
             .alpn
             .as_ref()
             .map(|v| v.iter().map(|s| s.as_bytes().to_vec()).collect()),
+        fingerprint,
         max_record: usize::from(max_plain) + perekat_secure_link::DATA_OVERHEAD,
     })
 }

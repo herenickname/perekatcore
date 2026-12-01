@@ -1,7 +1,97 @@
 use crate::{
-    AcceptQueue, Config, Mode, PeerRingEndpoint, PoolCoord, RingFrame, Status, Tls,
+    firefox_tls::FirefoxClient, AcceptQueue, Config, Mode, PeerRingEndpoint, PoolCoord, RingFrame,
+    Status, Tls,
 };
-use rustls::{ClientConnection, Connection, ServerConnection};
+use rustls::{pki_types::CertificateDer, ClientConnection, Connection, ProtocolVersion, ServerConnection};
+
+enum SessionConn {
+    Rustls(Box<Connection>),
+    Firefox(Box<FirefoxClient>),
+}
+
+impl SessionConn {
+    fn set_buffer_limit(&mut self, limit: Option<usize>) {
+        match self {
+            Self::Rustls(c) => c.set_buffer_limit(limit),
+            Self::Firefox(c) => c.set_buffer_limit(limit),
+        }
+    }
+    fn is_handshaking(&self) -> bool {
+        match self {
+            Self::Rustls(c) => c.is_handshaking(),
+            Self::Firefox(c) => c.is_handshaking(),
+        }
+    }
+    fn wants_read(&self) -> bool {
+        match self {
+            Self::Rustls(c) => c.wants_read(),
+            Self::Firefox(c) => c.wants_read(),
+        }
+    }
+    fn wants_write(&self) -> bool {
+        match self {
+            Self::Rustls(c) => c.wants_write(),
+            Self::Firefox(c) => c.wants_write(),
+        }
+    }
+    fn read_tls(&mut self, rd: &mut impl Read) -> io::Result<usize> {
+        match self {
+            Self::Rustls(c) => c.read_tls(rd),
+            Self::Firefox(c) => c.read_tls(rd),
+        }
+    }
+    fn write_tls(&mut self, wr: &mut impl Write) -> io::Result<usize> {
+        match self {
+            Self::Rustls(c) => c.write_tls(wr),
+            Self::Firefox(c) => c.write_tls(wr),
+        }
+    }
+    fn process_new_packets(&mut self) -> io::Result<()> {
+        match self {
+            Self::Rustls(c) => c
+                .process_new_packets()
+                .map(|_| ())
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+            Self::Firefox(c) => c.process_new_packets(),
+        }
+    }
+    fn read_plaintext(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Rustls(c) => c.reader().read(buf),
+            Self::Firefox(c) => c.read_plaintext(buf),
+        }
+    }
+    fn write_plaintext(&mut self, buf: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Rustls(c) => c.writer().write_all(buf),
+            Self::Firefox(c) => c.write_plaintext(buf),
+        }
+    }
+    fn send_close_notify(&mut self) {
+        match self {
+            Self::Rustls(c) => c.send_close_notify(),
+            Self::Firefox(c) => c.send_close_notify(),
+        }
+    }
+    fn protocol_version(&self) -> Option<ProtocolVersion> {
+        match self {
+            Self::Rustls(c) => c.protocol_version(),
+            Self::Firefox(c) => c.protocol_version(),
+        }
+    }
+    fn alpn_protocol(&self) -> Option<&[u8]> {
+        match self {
+            Self::Rustls(c) => c.alpn_protocol(),
+            Self::Firefox(c) => c.alpn_protocol(),
+        }
+    }
+    fn peer_certificates(&self) -> Option<&[CertificateDer<'_>]> {
+        match self {
+            Self::Rustls(c) => c.peer_certificates(),
+            Self::Firefox(c) => c.peer_certificates(),
+        }
+    }
+}
 use socket2::Socket;
 use std::{
     collections::VecDeque,
@@ -407,12 +497,17 @@ impl Worker {
         #[cfg(target_os = "linux")]
         tune_wan_tcp(&tcp);
         let conn = match &self.tls {
-            Tls::Client(c, name) => {
-                ClientConnection::new(c.clone(), name.clone()).map(Connection::Client)
-            }
-            Tls::Server(s) => ServerConnection::new(s.clone()).map(Connection::Server),
+            Tls::Client(c, name) => ClientConnection::new(c.clone(), name.clone())
+                .map(|c| SessionConn::Rustls(Box::new(Connection::Client(c))))
+                .ok(),
+            Tls::FirefoxClient(fc) => FirefoxClient::new(fc.clone())
+                .map(|c| SessionConn::Firefox(Box::new(c)))
+                .ok(),
+            Tls::Server(s) => ServerConnection::new(s.clone())
+                .map(|c| SessionConn::Rustls(Box::new(Connection::Server(c))))
+                .ok(),
         };
-        let Ok(mut conn) = conn else {
+        let Some(mut conn) = conn else {
             return End::Auth;
         };
         conn.set_buffer_limit(Some(4 * self.cfg.max_record + 65536));
@@ -432,7 +527,7 @@ impl Worker {
     }
     fn flush(
         &self,
-        conn: &mut Connection,
+        conn: &mut SessionConn,
         tcp: &mut TcpStream,
         tx: &mut Option<PendingWrite>,
     ) -> Result<()> {
@@ -459,7 +554,7 @@ impl Worker {
         }
         Ok(())
     }
-    fn admit(&self, conn: &Connection) -> Result<()> {
+    fn admit(&self, conn: &SessionConn) -> Result<()> {
         if conn.protocol_version() != Some(rustls::ProtocolVersion::TLSv1_3)
             || !conn
                 .alpn_protocol()
@@ -503,7 +598,7 @@ impl Worker {
     }
     fn drive(
         &mut self,
-        conn: &mut Connection,
+        conn: &mut SessionConn,
         tcp: &mut TcpStream,
         tx: &mut Option<PendingWrite>,
     ) -> Result<()> {
@@ -561,11 +656,11 @@ impl Worker {
             }
             if !verified && !conn.is_handshaking() {
                 self.admit(conn)?;
-                conn.writer().write_all(&[0, 0]).map_err(|_| End::Io)?;
+                conn.write_plaintext(&[0, 0]).map_err(|_| End::Io)?;
                 verified = true;
             }
             if verified && ready_n < 2 {
-                match conn.reader().read(&mut ready[ready_n..]) {
+                match conn.read_plaintext(&mut ready[ready_n..]) {
                     Ok(0) => return Err(End::Auth),
                     Ok(n) => ready_n += n,
                     Err(e) if blocked(&e) => {}
@@ -654,7 +749,7 @@ impl Worker {
                         }
                     }
                     if records != 0 {
-                        conn.writer().write_all(&batch).map_err(|_| End::Io)?;
+                        conn.write_plaintext(&batch).map_err(|_| End::Io)?;
                         *tx = Some(PendingWrite {
                             bytes: batch.len() - 2 * records,
                             records,
@@ -718,9 +813,9 @@ impl Decoder {
             since: None,
         }
     }
-    fn read(&mut self, c: &mut Connection) -> Result<Option<usize>> {
+    fn read(&mut self, c: &mut SessionConn) -> Result<Option<usize>> {
         while self.head_n < 2 {
-            match c.reader().read(&mut self.head[self.head_n..]) {
+            match c.read_plaintext(&mut self.head[self.head_n..]) {
                 Ok(0) => {
                     return Err(if self.head_n == 0 {
                         End::Io
@@ -743,10 +838,7 @@ impl Decoder {
             }
         }
         while self.body_n < self.expected {
-            match c
-                .reader()
-                .read(&mut self.buf[8 + self.body_n..8 + self.expected])
-            {
+            match c.read_plaintext(&mut self.buf[8 + self.body_n..8 + self.expected]) {
                 Ok(0) => return Err(End::Protocol),
                 Ok(n) => self.body_n += n,
                 Err(e) if blocked(&e) => return Ok(None),

@@ -1,4 +1,4 @@
-use perekat_tls_carrier::{Carrier, Config, Mode, RingEndpoint};
+use perekat_tls_carrier::{Carrier, Config, Fingerprint, Mode, RingEndpoint};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::{
     cell::RefCell,
@@ -142,6 +142,7 @@ impl Pki {
             key_file: self.0.join(format!("{who}.key")),
             peer_cert_sha256: None,
             alpn: None,
+            fingerprint: Fingerprint::Firefox,
             max_record: 1500,
         }
     }
@@ -668,4 +669,43 @@ fn ring_defaults_negotiate_h2_and_reject_mismatched_alpn() {
     let (bad_cli, _bad_ring) = Carrier::start_ring(bad_cfg).unwrap();
     wait(|| bad_cli.status().auth_failures > 0);
     assert!(!bad_cli.link_state().0);
+}
+
+#[test]
+fn firefox_fingerprint_emits_authentic_wire_client_hello() {
+    let p = Pki::new();
+    let probe = std::net::TcpListener::bind((LOCAL, 0)).unwrap();
+    let addr = probe.local_addr().unwrap();
+    let mut ccfg = p.client(addr);
+    ccfg.fingerprint = Fingerprint::Firefox;
+    let (_cli, _ring) = Carrier::start_ring(ccfg).unwrap();
+    let (mut sock, _) = probe.accept().unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut rec = [0u8; 517];
+    sock.read_exact(&mut rec).unwrap();
+    assert_eq!(&rec[0..5], &[0x16, 0x03, 0x01, 0x02, 0x00]);
+    assert_eq!(rec[5], 0x01);
+    let body = &rec[9..];
+    assert_eq!(&body[0..2], &[0x03, 0x03]);
+    assert_eq!(body[34], 32);
+    let cs_len = usize::from(u16::from_be_bytes([body[67], body[68]]));
+    assert_eq!(cs_len, 34);
+    let mut off = 69 + cs_len + 2;
+    let ext_len = usize::from(u16::from_be_bytes([body[off], body[off + 1]]));
+    off += 2;
+    assert_eq!(off + ext_len, body.len());
+    let mut ext_ids = Vec::new();
+    while off < body.len() {
+        let id = u16::from_be_bytes([body[off], body[off + 1]]);
+        let len = usize::from(u16::from_be_bytes([body[off + 2], body[off + 3]]));
+        ext_ids.push(id);
+        off += 4 + len;
+    }
+    assert_eq!(
+        ext_ids,
+        vec![
+            0x0000, 0x0017, 0xff01, 0x000a, 0x000b, 0x0023, 0x0010, 0x0005, 0x0022, 0x0033,
+            0x002b, 0x000d, 0x002d, 0x001c, 0x001b, 0x0015
+        ]
+    );
 }

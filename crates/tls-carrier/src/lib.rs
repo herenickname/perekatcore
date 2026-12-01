@@ -1,4 +1,5 @@
 //! One authenticated TCP/TLS stream carrying complete datagrams for a fixed, local Noise engine.
+mod firefox_tls;
 mod worker;
 use perekat_linux_io::ring_bridge::{DEFAULT_MAX_BYTES, DEFAULT_RING_CAPACITY};
 pub use perekat_linux_io::{EventFd, PeerRingEndpoint, RingBridge, RingEndpoint, RingFrame};
@@ -36,6 +37,13 @@ pub enum Mode {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fingerprint {
+    #[default]
+    Firefox,
+    Rustls,
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub mode: Mode,
@@ -46,6 +54,7 @@ pub struct Config {
     pub key_file: PathBuf,
     pub peer_cert_sha256: Option<[u8; 32]>,
     pub alpn: Option<Vec<Vec<u8>>>,
+    pub fingerprint: Fingerprint,
     /// Maximum complete Noise UDP payload accepted in either direction, before the two-byte header.
     pub max_record: usize,
 }
@@ -194,6 +203,7 @@ fn pem(path: &Path) -> io::Result<BufReader<std::io::Cursor<Vec<u8>>>> {
 }
 pub(crate) enum Tls {
     Client(Arc<ClientConfig>, ServerName<'static>),
+    FirefoxClient(firefox_tls::FirefoxConfig),
     Server(Arc<ServerConfig>),
 }
 impl Config {
@@ -270,15 +280,29 @@ impl Config {
         match &self.mode {
             Mode::Dial { server_name, .. } => {
                 let name = ServerName::try_from(server_name.clone()).map_err(invalid)?;
-                let mut c = ClientConfig::builder_with_provider(provider)
-                    .with_protocol_versions(&[&rustls::version::TLS13])
-                    .map_err(invalid)?
-                    .with_root_certificates(roots)
-                    .with_client_auth_cert(certificates, key)
-                    .map_err(invalid)?;
-                c.alpn_protocols = alpns.clone();
-                c.resumption = Resumption::disabled();
-                Ok((Tls::Client(Arc::new(c), name), alpns))
+                match self.fingerprint {
+                    Fingerprint::Firefox => {
+                        let fc = firefox_tls::FirefoxConfig::new(
+                            roots,
+                            certificates,
+                            key,
+                            name,
+                            alpns.clone(),
+                        )?;
+                        Ok((Tls::FirefoxClient(fc), alpns))
+                    }
+                    Fingerprint::Rustls => {
+                        let mut c = ClientConfig::builder_with_provider(provider)
+                            .with_protocol_versions(&[&rustls::version::TLS13])
+                            .map_err(invalid)?
+                            .with_root_certificates(roots)
+                            .with_client_auth_cert(certificates, key)
+                            .map_err(invalid)?;
+                        c.alpn_protocols = alpns.clone();
+                        c.resumption = Resumption::disabled();
+                        Ok((Tls::Client(Arc::new(c), name), alpns))
+                    }
+                }
             }
             Mode::Listen { .. } => {
                 let verifier =
@@ -480,6 +504,7 @@ impl Carrier {
             };
             let w_tls = match &tls {
                 Tls::Client(c, n) => Tls::Client(c.clone(), n.clone()),
+                Tls::FirefoxClient(fc) => Tls::FirefoxClient(fc.clone()),
                 Tls::Server(s) => Tls::Server(s.clone()),
             };
             let (stop, cancel) = UnixStream::pair()?;

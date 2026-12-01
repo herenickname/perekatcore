@@ -184,6 +184,9 @@ impl Question {
     pub(super) fn kind(&self) -> u16 {
         self.kind
     }
+    pub(super) fn cache_key(&self) -> (Vec<u8>, u16, u16) {
+        (self.name.to_ascii_lowercase(), self.kind, self.class)
+    }
     pub(super) fn hostname(&self) -> Option<String> {
         let mut labels = Vec::new();
         let mut rest = self.name.as_slice();
@@ -295,4 +298,73 @@ pub(super) fn reachable_a(b: &[u8]) -> io::Result<Vec<(std::net::Ipv4Addr, u32)>
         *ttl = limit.min(*ttl);
     }
     Ok(found)
+}
+
+/// Return the smallest non-OPT RR TTL across answer/authority/additional sections
+/// when the message is a valid non-truncated NOERROR reply with at least one RR.
+pub(super) fn cacheable_ttl(b: &[u8]) -> Option<u32> {
+    let flags = u16_at(b, 2).ok()?;
+    if flags & 0xfa00 != 0x8000 || rcode(b) != 0 {
+        return None;
+    }
+    let (_, mut p) = Question::parse(b).ok()?;
+    let counts = [u16_at(b, 6).ok()?, u16_at(b, 8).ok()?, u16_at(b, 10).ok()?];
+    let mut min_ttl: Option<u32> = None;
+    for count in counts {
+        for _ in 0..count {
+            let (_, end) = name(b, p).ok()?;
+            let kind = u16_at(b, end).ok()?;
+            let ttl = u32::from_be_bytes(b.get(end + 4..end + 8)?.try_into().ok()?);
+            let len = usize::from(u16_at(b, end + 8).ok()?);
+            p = end + 10 + len;
+            if p > b.len() {
+                return None;
+            }
+            if kind != 41 {
+                let bounded = if ttl > i32::MAX as u32 { 0 } else { ttl };
+                min_ttl = Some(min_ttl.map_or(bounded, |cur| cur.min(bounded)));
+            }
+        }
+    }
+    if p != b.len() {
+        return None;
+    }
+    min_ttl.filter(|&ttl| ttl > 0)
+}
+
+/// Decrement non-OPT RR TTLs in a cached wire reply by `elapsed_secs` (clamped >= 1).
+pub(super) fn decrement_ttls(b: &mut [u8], elapsed_secs: u32) {
+    let Ok((_, mut p)) = Question::parse(b) else {
+        return;
+    };
+    let Ok(counts) = (|| -> io::Result<[u16; 3]> {
+        Ok([u16_at(b, 6)?, u16_at(b, 8)?, u16_at(b, 10)?])
+    })() else {
+        return;
+    };
+    for count in counts {
+        for _ in 0..count {
+            let Ok((_, end)) = name(b, p) else {
+                return;
+            };
+            let Ok(kind) = u16_at(b, end) else {
+                return;
+            };
+            let Ok(len) = u16_at(b, end + 8) else {
+                return;
+            };
+            let next = end + 10 + usize::from(len);
+            if next > b.len() {
+                return;
+            }
+            if kind != 41 {
+                if let Ok(raw) = <[u8; 4]>::try_from(&b[end + 4..end + 8]) {
+                    let ttl = u32::from_be_bytes(raw);
+                    let remaining = ttl.saturating_sub(elapsed_secs).max(1);
+                    b[end + 4..end + 8].copy_from_slice(&remaining.to_be_bytes());
+                }
+            }
+            p = next;
+        }
+    }
 }

@@ -8,7 +8,7 @@ use rustls::{
     ClientConfig, RootCertStore,
 };
 use serde::{Deserialize, Serialize};
-use std::{io, path::PathBuf, sync::Arc, time::Instant};
+use std::{io, path::PathBuf, sync::Arc, thread, time::Instant};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,6 +24,20 @@ fn system_roots() -> PathBuf {
 pub(super) struct Client {
     host: DnsName<'static>,
     tls: tokio_rustls::TlsConnector,
+    handle: tokio::runtime::Handle,
+    h2: tokio::sync::Mutex<Option<conn::http2::SendRequest<Full<Bytes>>>>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    driver: Option<thread::JoinHandle<()>>,
+}
+impl Drop for Client {
+    fn drop(&mut self) {
+        if let Some(tx) = self.stop.take() {
+            let _ = tx.send(());
+        }
+        if let Some(j) = self.driver.take() {
+            let _ = j.join();
+        }
+    }
 }
 impl Client {
     pub(super) fn new(config: &DohConfig) -> io::Result<Self> {
@@ -60,11 +74,140 @@ impl Client {
                 .with_root_certificates(roots)
                 .with_no_client_auth();
         tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let handle = runtime.handle().clone();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let driver = thread::Builder::new()
+            .name("perekat-doh".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                runtime.block_on(async move {
+                    let _ = stop_rx.await;
+                });
+            })?;
         Ok(Self {
             host,
             tls: Arc::new(tls).into(),
+            handle,
+            h2: tokio::sync::Mutex::new(None),
+            stop: Some(stop_tx),
+            driver: Some(driver),
         })
     }
+
+    fn build_request(&self, req: &[u8], port: u16, h2: bool) -> io::Result<Request<Full<Bytes>>> {
+        let authority = if port == 443 {
+            self.host.as_ref().to_owned()
+        } else {
+            format!("{}:{port}", self.host.as_ref())
+        };
+        let uri = if h2 {
+            format!("https://{authority}/dns-query")
+        } else {
+            "/dns-query".into()
+        };
+        let mut builder = Request::post(uri)
+            .header(header::CONTENT_TYPE, "application/dns-message")
+            .header(header::ACCEPT, "application/dns-message");
+        if !h2 {
+            builder = builder.header(header::HOST, authority);
+        }
+        builder
+            .body(Full::new(Bytes::copy_from_slice(req)))
+            .map_err(io::Error::other)
+    }
+
+    async fn send_once(
+        &self,
+        req: &[u8],
+        id: u16,
+        question: &wire::Question,
+        state: &State,
+        end: Instant,
+        use_cached_h2: bool,
+    ) -> io::Result<Vec<u8>> {
+        let port = state.config.upstream.port();
+        let response = if use_cached_h2 {
+            let cached = {
+                let mut guard = self.h2.lock().await;
+                if guard.as_ref().is_some_and(|s| s.is_ready()) {
+                    guard.clone()
+                } else {
+                    *guard = None;
+                    None
+                }
+            };
+            if let Some(mut sender) = cached {
+                let request = self.build_request(req, port, true)?;
+                match sender.send_request(request).await {
+                    Ok(resp) => resp,
+                    Err(_) => {
+                        *self.h2.lock().await = None;
+                        self.connect_and_send(req, state, end).await?
+                    }
+                }
+            } else {
+                self.connect_and_send(req, state, end).await?
+            }
+        } else {
+            self.connect_and_send(req, state, end).await?
+        };
+        if !response.status().is_success()
+            || !response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split(';').next())
+                .map(str::trim)
+                .is_some_and(|v| v.eq_ignore_ascii_case("application/dns-message"))
+        {
+            return Err(invalid("unexpected DoH response"));
+        }
+        let body = Limited::new(response.into_body(), 65535)
+            .collect()
+            .await
+            .map_err(io::Error::other)?
+            .to_bytes();
+        if wire::answer(&body, id, question)? {
+            return Err(invalid("truncated DoH answer"));
+        }
+        Ok(body.to_vec())
+    }
+
+    async fn connect_and_send(
+        &self,
+        req: &[u8],
+        state: &State,
+        end: Instant,
+    ) -> io::Result<hyper::Response<hyper::body::Incoming>> {
+        let socket = connect_upstream(state, end)?;
+        let stream = self
+            .tls
+            .connect(
+                ServerName::DnsName(self.host.clone()),
+                tokio::net::TcpStream::from_std(socket)?,
+            )
+            .await?;
+        let h2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
+        let io = TokioIo::new(stream);
+        let request = self.build_request(req, state.config.upstream.port(), h2)?;
+        if h2 {
+            let (mut sender, connection) = conn::http2::handshake(TokioExecutor::new(), io)
+                .await
+                .map_err(io::Error::other)?;
+            tokio::spawn(connection);
+            *self.h2.lock().await = Some(sender.clone());
+            sender.send_request(request).await.map_err(io::Error::other)
+        } else {
+            let (mut sender, connection) =
+                conn::http1::handshake(io).await.map_err(io::Error::other)?;
+            tokio::spawn(connection);
+            sender.send_request(request).await.map_err(io::Error::other)
+        }
+    }
+
     pub(super) fn query(
         &self,
         req: &[u8],
@@ -73,75 +216,11 @@ impl Client {
         state: &State,
         end: Instant,
     ) -> io::Result<Vec<u8>> {
-        let socket = connect_upstream(state, end)?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        runtime.block_on(async {
-            tokio::time::timeout_at(end.into(), async {
-                let stream = self
-                    .tls
-                    .connect(
-                        ServerName::DnsName(self.host.clone()),
-                        tokio::net::TcpStream::from_std(socket)?,
-                    )
-                    .await?;
-                let h2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
-                let io = TokioIo::new(stream);
-                let port = state.config.upstream.port();
-                let authority = if port == 443 {
-                    self.host.as_ref().to_owned()
-                } else {
-                    format!("{}:{port}", self.host.as_ref())
-                };
-                let uri = if h2 {
-                    format!("https://{authority}/dns-query")
-                } else {
-                    "/dns-query".into()
-                };
-                let mut builder = Request::post(uri)
-                    .header(header::CONTENT_TYPE, "application/dns-message")
-                    .header(header::ACCEPT, "application/dns-message");
-                if !h2 {
-                    builder = builder.header(header::HOST, authority);
-                }
-                let request = builder
-                    .body(Full::new(Bytes::copy_from_slice(req)))
-                    .map_err(io::Error::other)?;
-                let response = if h2 {
-                    let (mut sender, connection) = conn::http2::handshake(TokioExecutor::new(), io)
-                        .await
-                        .map_err(io::Error::other)?;
-                    tokio::spawn(connection);
-                    sender.send_request(request).await
-                } else {
-                    let (mut sender, connection) =
-                        conn::http1::handshake(io).await.map_err(io::Error::other)?;
-                    tokio::spawn(connection);
-                    sender.send_request(request).await
-                }
-                .map_err(io::Error::other)?;
-                if !response.status().is_success()
-                    || !response
-                        .headers()
-                        .get(header::CONTENT_TYPE)
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|v| v.split(';').next())
-                        .map(str::trim)
-                        .is_some_and(|v| v.eq_ignore_ascii_case("application/dns-message"))
-                {
-                    return Err(invalid("unexpected DoH response"));
-                }
-                let body = Limited::new(response.into_body(), 65535)
-                    .collect()
-                    .await
-                    .map_err(io::Error::other)?
-                    .to_bytes();
-                if wire::answer(&body, id, question)? {
-                    return Err(invalid("truncated DoH answer"));
-                }
-                Ok(body.to_vec())
-            })
+        self.handle.block_on(async {
+            tokio::time::timeout_at(
+                end.into(),
+                self.send_once(req, id, question, state, end, true),
+            )
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "DoH deadline"))?
         })

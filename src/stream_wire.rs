@@ -1,4 +1,4 @@
-//! Compact multipath stream mux wire frames (`0x80..=0x86`), carried directly
+//! Compact multipath stream mux wire frames (`0x80..=0x88`), carried directly
 //! inside Perekat's authenticated Noise / TLS / QUIC datagram paths.
 use std::net::Ipv4Addr;
 
@@ -9,6 +9,8 @@ pub const MP_DATA_FIN: u8 = 0x83;
 pub const MP_ACK: u8 = 0x84;
 pub const MP_FIN: u8 = 0x85;
 pub const MP_RESET: u8 = 0x86;
+pub const MP_SESSION_RESET: u8 = 0x87;
+pub const MP_SESSION_RESET_ACK: u8 = 0x88;
 
 pub const MP_OPEN_LEN: usize = 15;
 pub const MP_OPEN_OK_LEN: usize = 9;
@@ -16,12 +18,13 @@ pub const MP_DATA_HDR: usize = 16;
 pub const MP_ACK_BASE_LEN: usize = 25;
 pub const MP_FIN_LEN: usize = 11;
 pub const MP_RESET_LEN: usize = 6;
+pub const MP_SESSION_RESET_LEN: usize = 9;
 pub const MAX_SACKS: usize = 48;
 pub const MAX_OFFSET_U48: u64 = (1u64 << 48) - 1;
 
 #[inline]
 pub fn is_stream_frame(first_byte: u8) -> bool {
-    (MP_OPEN..=MP_RESET).contains(&first_byte)
+    (MP_OPEN..=MP_SESSION_RESET_ACK).contains(&first_byte)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +70,12 @@ pub enum StreamFrame<'a> {
     Reset {
         stream_id: u32,
         reason: u8,
+    },
+    SessionReset {
+        epoch: u64,
+    },
+    SessionResetAck {
+        epoch: u64,
     },
 }
 
@@ -177,6 +186,24 @@ pub fn encode_reset(out: &mut [u8], stream_id: u32, reason: u8) -> Option<usize>
     Some(MP_RESET_LEN)
 }
 
+pub fn encode_session_reset(out: &mut [u8], epoch: u64) -> Option<usize> {
+    if out.len() < MP_SESSION_RESET_LEN {
+        return None;
+    }
+    out[0] = MP_SESSION_RESET;
+    out[1..9].copy_from_slice(&epoch.to_be_bytes());
+    Some(MP_SESSION_RESET_LEN)
+}
+
+pub fn encode_session_reset_ack(out: &mut [u8], epoch: u64) -> Option<usize> {
+    if out.len() < MP_SESSION_RESET_LEN {
+        return None;
+    }
+    out[0] = MP_SESSION_RESET_ACK;
+    out[1..9].copy_from_slice(&epoch.to_be_bytes());
+    Some(MP_SESSION_RESET_LEN)
+}
+
 pub fn decode(raw: &[u8]) -> Option<StreamFrame<'_>> {
     let &kind = raw.first()?;
     match kind {
@@ -236,6 +263,14 @@ pub fn decode(raw: &[u8]) -> Option<StreamFrame<'_>> {
             stream_id: u32::from_be_bytes(raw[1..5].try_into().ok()?),
             reason: raw[5],
         }),
+        MP_SESSION_RESET if raw.len() == MP_SESSION_RESET_LEN => Some(StreamFrame::SessionReset {
+            epoch: u64::from_be_bytes(raw[1..9].try_into().ok()?),
+        }),
+        MP_SESSION_RESET_ACK if raw.len() == MP_SESSION_RESET_LEN => {
+            Some(StreamFrame::SessionResetAck {
+                epoch: u64::from_be_bytes(raw[1..9].try_into().ok()?),
+            })
+        }
         _ => None,
     }
 }

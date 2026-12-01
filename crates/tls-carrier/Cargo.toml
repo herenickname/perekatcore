@@ -12,4 +12,5 @@ perekat-peer-tls = { path = "../peer-tls" }
 perekat-linux-io = { path = "../linux-io" }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
 rustls-pemfile = "2"
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
 socket2 = { version = "0.6", features = ["all"] }

@@ -5,13 +5,14 @@ use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::{
+    collections::HashMap,
     io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     os::fd::{AsRawFd, RawFd},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, SyncSender},
-        Arc, Mutex,
+        Arc, Mutex, RwLock,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -51,7 +52,7 @@ fn trusted() -> Vec<String> {
     vec!["127.0.0.0/8".into(), "::1/128".into()]
 }
 fn slots() -> usize {
-    8
+    64
 }
 fn timeout() -> u64 {
     2000
@@ -59,6 +60,10 @@ fn timeout() -> u64 {
 fn max_udp() -> u16 {
     4096
 }
+fn cache_ttl() -> u64 {
+    60
+}
+const MAX_CACHE_ENTRIES: usize = 4096;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DnsConfig {
@@ -84,6 +89,8 @@ pub struct DnsConfig {
     pub timeout_ms: u64,
     #[serde(default = "max_udp")]
     pub max_udp_payload: u16,
+    #[serde(default = "cache_ttl")]
+    pub cache_ttl_secs: u64,
 }
 fn invalid(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, s)
@@ -131,12 +138,13 @@ impl DnsConfig {
                 "interface binding unavailable on this platform",
             ));
         }
-        if !(1..=32).contains(&self.max_in_flight)
+        if !(1..=256).contains(&self.max_in_flight)
             || !(50..=5000).contains(&self.timeout_ms)
             || !(512..=65507).contains(&self.max_udp_payload)
+            || self.cache_ttl_secs > 3600
         {
             return Err(invalid(
-                "DNS bounds: 1..32 jobs, 50..5000 ms, UDP 512..65507 bytes",
+                "DNS bounds: 1..256 jobs, 50..5000 ms, UDP 512..65507 bytes, cache 0..3600 s",
             ));
         }
         self.prefixes()?;
@@ -156,6 +164,12 @@ impl DnsConfig {
     }
 }
 
+struct CacheEntry {
+    reply: Vec<u8>,
+    inserted: Instant,
+    expires: Instant,
+}
+
 struct State {
     config: DnsConfig,
     #[cfg(feature = "doh")]
@@ -164,6 +178,7 @@ struct State {
     stop: Arc<AtomicBool>,
     secondary: Option<Box<State>>,
     policy: Option<Arc<dyn DnsPolicy>>,
+    cache: RwLock<HashMap<(Vec<u8>, u16, u16), CacheEntry>>,
     jobs: AtomicUsize,
 }
 impl State {
@@ -177,8 +192,63 @@ impl State {
             stop,
             secondary: None,
             policy: None,
+            cache: RwLock::new(HashMap::new()),
             jobs: AtomicUsize::new(0),
         })
+    }
+    fn cache_get(&self, key: &(Vec<u8>, u16, u16), client_id: [u8; 2]) -> Option<Vec<u8>> {
+        if self.config.cache_ttl_secs == 0 {
+            return None;
+        }
+        let now = Instant::now();
+        let guard = self.cache.read().ok()?;
+        let entry = guard.get(key)?;
+        if now >= entry.expires {
+            return None;
+        }
+        let elapsed = now.saturating_duration_since(entry.inserted).as_secs().min(u32::MAX as u64) as u32;
+        let mut reply = entry.reply.clone();
+        reply[..2].copy_from_slice(&client_id);
+        if elapsed > 0 {
+            wire::decrement_ttls(&mut reply, elapsed);
+        }
+        Some(reply)
+    }
+    fn cache_put(&self, key: (Vec<u8>, u16, u16), reply: &[u8]) {
+        let cap = self.config.cache_ttl_secs;
+        if cap == 0 {
+            return;
+        }
+        let Some(wire_ttl) = wire::cacheable_ttl(reply) else {
+            return;
+        };
+        let ttl = u64::from(wire_ttl).min(cap);
+        if ttl == 0 {
+            return;
+        }
+        let now = Instant::now();
+        if let Ok(mut guard) = self.cache.write() {
+            if guard.len() >= MAX_CACHE_ENTRIES && !guard.contains_key(&key) {
+                guard.retain(|_, v| v.expires > now);
+                if guard.len() >= MAX_CACHE_ENTRIES {
+                    if let Some(oldest) = guard
+                        .iter()
+                        .min_by_key(|(_, v)| v.expires)
+                        .map(|(k, _)| k.clone())
+                    {
+                        guard.remove(&oldest);
+                    }
+                }
+            }
+            guard.insert(
+                key,
+                CacheEntry {
+                    reply: reply.to_vec(),
+                    inserted: now,
+                    expires: now + Duration::from_secs(ttl),
+                },
+            );
+        }
     }
     fn timeout(&self) -> Duration {
         Duration::from_millis(self.config.timeout_ms)
@@ -435,6 +505,13 @@ fn resolve_parsed(
     parsed: &wire::Query,
 ) -> Vec<u8> {
     let client = [req[0], req[1]];
+    let key = parsed.question.cache_key();
+    if let Some(cached) = s.cache_get(&key, client) {
+        if !tcp && cached.len() > parsed.udp_limit {
+            return wire::local_reply(&req, Some(parsed), wire::rcode(&cached), true);
+        }
+        return cached;
+    }
     let mut random = [0; 2];
     if getrandom::getrandom(&mut random).is_err() {
         return wire::local_reply(&req, Some(parsed), 2, false);
@@ -465,9 +542,11 @@ fn resolve_parsed(
     req[..2].copy_from_slice(&client);
     match result {
         Ok(b) if !tcp && b.len() > parsed.udp_limit => {
+            s.cache_put(key, &b);
             wire::local_reply(&req, Some(parsed), wire::rcode(&b), true)
         }
         Ok(mut b) => {
+            s.cache_put(key, &b);
             b[..2].copy_from_slice(&client);
             b
         }
@@ -635,6 +714,7 @@ impl DnsForwarder {
             }
             alt.interface = secondary.interface.clone();
             alt.source_ip = secondary.source_ip;
+            alt.cache_ttl_secs = secondary.cache_ttl_secs;
             state.secondary = Some(Box::new(State::new(&alt, stop)?));
         }
         let udp = Arc::new(UdpSocket::bind(cfg.listen)?);

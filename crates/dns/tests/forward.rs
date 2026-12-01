@@ -36,7 +36,7 @@ fn accept(l: &TcpListener) -> TcpStream {
 fn config(a: SocketAddr) -> DnsConfig {
     serde_json::from_value(
         serde_json::json!({"upstream":a,"listen":"127.0.0.1:0","source_ip":"127.0.0.1",
-        "timeout_ms":900,"max_in_flight":4}),
+        "timeout_ms":900,"max_in_flight":4,"cache_ttl_secs":0}),
     )
     .unwrap()
 }
@@ -295,5 +295,35 @@ fn large_udp_reply_preserves_extended_rcode_in_truncated_edns_answer() {
     assert_ne!(tc[2] & 2, 0);
     assert_eq!(tc[11], 1);
     assert_eq!(&tc[QUESTION_END..], &[0, 0, 41, 2, 0, 1, 0, 0x80, 0, 0, 0]);
+    f.close().unwrap();
+}
+
+#[test]
+fn cache_serves_repeat_queries_within_ttl_and_rewrites_txid() {
+    let (up, _) = fake();
+    let mut cfg = config(up.local_addr().unwrap());
+    cfg.cache_ttl_secs = 60;
+    let mut f = DnsForwarder::start(&cfg).unwrap();
+    let c = udp_client(&f);
+    let q1 = question(0x1111, None);
+    c.send(&q1).unwrap();
+    let mut b = [0; 2048];
+    let (n, src) = up.recv_from(&mut b).unwrap();
+    let ans = reply(&b[..n], false, 8, b'C');
+    up.send_to(&ans, src).unwrap();
+    let r1 = recv(&c);
+    assert_eq!(&r1[..2], &[0x11, 0x11]);
+
+    // Second query with a different TXID must be served from cache without touching upstream.
+    up.set_nonblocking(true).unwrap();
+    let q2 = question(0x2222, None);
+    c.send(&q2).unwrap();
+    let r2 = recv(&c);
+    assert_eq!(&r2[..2], &[0x22, 0x22]);
+    assert_eq!(&r2[2..], &r1[2..]);
+    assert_eq!(
+        up.recv_from(&mut b).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
     f.close().unwrap();
 }

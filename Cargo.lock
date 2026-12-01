@@ -683,6 +683,7 @@ dependencies = [
  "ring",
  "rustls",
  "rustls-pemfile",
+ "rustls-webpki",
  "socket2",
 ]
 

@@ -1052,6 +1052,9 @@ impl Engine {
                 p.hybrid_peer = None;
             }
         } else {
+            if let Some(st) = &self.split_tcp {
+                st.shared_paths.bump_session_reset_epoch();
+            }
             self.policy.set_generation(self.generation)?;
             self.pressure
                 .reset(self.arq.as_ref().map_or(0, |a| a.original_outer_bytes_sent));

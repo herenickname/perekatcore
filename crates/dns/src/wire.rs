@@ -334,6 +334,15 @@ pub(super) fn cacheable_ttl(b: &[u8]) -> Option<u32> {
 
 /// Decrement non-OPT RR TTLs in a cached wire reply by `elapsed_secs` (clamped >= 1).
 pub(super) fn decrement_ttls(b: &mut [u8], elapsed_secs: u32) {
+    rewrite_ttls(b, |ttl| ttl.saturating_sub(elapsed_secs).max(1));
+}
+
+/// Clamp non-OPT RR TTLs in a serve-stale wire reply to `max_ttl`.
+pub(super) fn clamp_ttls(b: &mut [u8], max_ttl: u32) {
+    rewrite_ttls(b, |ttl| ttl.min(max_ttl).max(1));
+}
+
+fn rewrite_ttls(b: &mut [u8], map: impl Fn(u32) -> u32) {
     let Ok((_, mut p)) = Question::parse(b) else {
         return;
     };
@@ -360,8 +369,8 @@ pub(super) fn decrement_ttls(b: &mut [u8], elapsed_secs: u32) {
             if kind != 41 {
                 if let Ok(raw) = <[u8; 4]>::try_from(&b[end + 4..end + 8]) {
                     let ttl = u32::from_be_bytes(raw);
-                    let remaining = ttl.saturating_sub(elapsed_secs).max(1);
-                    b[end + 4..end + 8].copy_from_slice(&remaining.to_be_bytes());
+                    let updated = map(ttl);
+                    b[end + 4..end + 8].copy_from_slice(&updated.to_be_bytes());
                 }
             }
             p = next;

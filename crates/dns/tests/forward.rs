@@ -327,3 +327,41 @@ fn cache_serves_repeat_queries_within_ttl_and_rewrites_txid() {
     );
     f.close().unwrap();
 }
+
+#[test]
+fn cache_serves_stale_when_upstream_refresh_fails() {
+    let (up, _) = fake();
+    let mut cfg = config(up.local_addr().unwrap());
+    cfg.cache_ttl_secs = 1;
+    cfg.timeout_ms = 120;
+    let mut f = DnsForwarder::start(&cfg).unwrap();
+    let c = udp_client(&f);
+
+    let q1 = question(0x3333, None);
+    c.send(&q1).unwrap();
+    let mut b = [0; 2048];
+    let (n, src) = up.recv_from(&mut b).unwrap();
+    let ans = reply(&b[..n], false, 8, b'S');
+    up.send_to(&ans, src).unwrap();
+    let r1 = recv(&c);
+    assert_eq!(&r1[..2], &[0x33, 0x33]);
+    assert_eq!(r1[3] & 15, 0);
+
+    // Wait past the 1s cache TTL, then leave upstream silent so refresh times out.
+    thread::sleep(Duration::from_millis(1100));
+    let q2 = question(0x4444, None);
+    c.send(&q2).unwrap();
+    let r2 = recv(&c);
+    assert_eq!(&r2[..2], &[0x44, 0x44]);
+    assert_eq!(r2[3] & 15, 0, "stale cache entry should prevent SERVFAIL");
+    assert_eq!(r2[7], 1, "stale answer RR must be preserved");
+    // Answer RR TTL (at QUESTION_END + 6..10) must be clamped to <= 15s.
+    let stale_ttl = u32::from_be_bytes([
+        r2[QUESTION_END + 6],
+        r2[QUESTION_END + 7],
+        r2[QUESTION_END + 8],
+        r2[QUESTION_END + 9],
+    ]);
+    assert_eq!(stale_ttl, 15);
+    f.close().unwrap();
+}

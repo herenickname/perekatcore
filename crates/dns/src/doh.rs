@@ -217,12 +217,18 @@ impl Client {
         end: Instant,
     ) -> io::Result<Vec<u8>> {
         self.handle.block_on(async {
-            tokio::time::timeout_at(
+            match tokio::time::timeout_at(
                 end.into(),
                 self.send_once(req, id, question, state, end, true),
             )
             .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "DoH deadline"))?
+            {
+                Ok(res) => res,
+                Err(_) => {
+                    *self.h2.lock().await = None;
+                    Err(io::Error::new(io::ErrorKind::TimedOut, "DoH deadline"))
+                }
+            }
         })
     }
 }

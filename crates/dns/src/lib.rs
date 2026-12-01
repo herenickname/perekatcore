@@ -64,6 +64,8 @@ fn cache_ttl() -> u64 {
     60
 }
 const MAX_CACHE_ENTRIES: usize = 4096;
+const STALE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const STALE_REPLY_TTL: u32 = 15;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DnsConfig {
@@ -214,6 +216,21 @@ impl State {
         }
         Some(reply)
     }
+    fn cache_get_stale(&self, key: &(Vec<u8>, u16, u16), client_id: [u8; 2]) -> Option<Vec<u8>> {
+        if self.config.cache_ttl_secs == 0 {
+            return None;
+        }
+        let now = Instant::now();
+        let guard = self.cache.read().ok()?;
+        let entry = guard.get(key)?;
+        if now.saturating_duration_since(entry.inserted) > STALE_MAX_AGE {
+            return None;
+        }
+        let mut reply = entry.reply.clone();
+        reply[..2].copy_from_slice(&client_id);
+        wire::clamp_ttls(&mut reply, STALE_REPLY_TTL);
+        Some(reply)
+    }
     fn cache_put(&self, key: (Vec<u8>, u16, u16), reply: &[u8]) {
         let cap = self.config.cache_ttl_secs;
         if cap == 0 {
@@ -229,11 +246,11 @@ impl State {
         let now = Instant::now();
         if let Ok(mut guard) = self.cache.write() {
             if guard.len() >= MAX_CACHE_ENTRIES && !guard.contains_key(&key) {
-                guard.retain(|_, v| v.expires > now);
+                guard.retain(|_, v| now.saturating_duration_since(v.inserted) <= STALE_MAX_AGE);
                 if guard.len() >= MAX_CACHE_ENTRIES {
                     if let Some(oldest) = guard
                         .iter()
-                        .min_by_key(|(_, v)| v.expires)
+                        .min_by_key(|(_, v)| v.inserted)
                         .map(|(k, _)| k.clone())
                     {
                         guard.remove(&oldest);
@@ -553,7 +570,17 @@ fn resolve_parsed(
         Err(_) if !tcp && short.is_some() => {
             wire::local_reply(&req, Some(parsed), short.unwrap_or(0), true)
         }
-        Err(_) => wire::local_reply(&req, Some(parsed), 2, false),
+        Err(_) => {
+            if let Some(stale) = s.cache_get_stale(&key, client) {
+                if !tcp && stale.len() > parsed.udp_limit {
+                    wire::local_reply(&req, Some(parsed), wire::rcode(&stale), true)
+                } else {
+                    stale
+                }
+            } else {
+                wire::local_reply(&req, Some(parsed), 2, false)
+            }
+        }
     }
 }
 

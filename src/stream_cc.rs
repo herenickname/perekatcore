@@ -21,6 +21,7 @@ pub enum CcPhase {
 
 pub struct PathCc {
     phase: CcPhase,
+    seeded: bool,
     btl_bw_slots: [f64; 8],
     bw_slot: usize,
     round_count: u64,
@@ -31,6 +32,7 @@ pub struct PathCc {
     epoch_losses: u32,
     epoch_acks: u32,
     loss_ratio: f64,
+    loss_sample_at: Option<Instant>,
     rt_prop: Option<(Duration, Instant)>,
     srtt: Option<Duration>,
     latest_rtt: Option<Duration>,
@@ -50,6 +52,7 @@ impl PathCc {
     pub fn new() -> Self {
         Self {
             phase: CcPhase::Startup,
+            seeded: true,
             btl_bw_slots: [INITIAL_RATE_BPS; 8],
             bw_slot: 0,
             round_count: 0,
@@ -60,6 +63,7 @@ impl PathCc {
             epoch_losses: 0,
             epoch_acks: 0,
             loss_ratio: 0.0,
+            loss_sample_at: None,
             rt_prop: None,
             srtt: None,
             latest_rtt: None,
@@ -86,6 +90,27 @@ impl PathCc {
 
     pub fn inflight_bytes(&self) -> usize {
         self.inflight_bytes
+    }
+
+    pub fn delivery_cost_us(&self, latency_us: u64, queued_bytes: u64, now: Instant) -> u64 {
+        // A path carrying one bandwidth-delay product is busy, not necessarily queued.
+        // Only charge excess flight or the observed carrier backlog, without double counting.
+        let rate = self.pacing_rate_bytes_per_sec();
+        let flight_budget = self.btl_bw_bytes_per_sec() * self.srtt().as_secs_f64();
+        let excess = (self.inflight_bytes as f64 - flight_budget).max(0.0);
+        let service_us = (queued_bytes as f64).max(excess) * 1_000_000.0 / rate;
+        let loss = self.recent_loss_ratio(now);
+        // One lost chunk can hold up the whole ordered stream until recovery.
+        // Charge an additional RTT in proportion to recent Split-TCP loss.
+        (latency_us as f64 + service_us + loss * self.srtt().as_secs_f64() * 1_000_000.0) as u64
+    }
+
+    fn recent_loss_ratio(&self, now: Instant) -> f64 {
+        if self.loss_sample_at.is_some_and(|at| now.saturating_duration_since(at) < RT_PROP_WINDOW) {
+            self.loss_ratio
+        } else {
+            0.0
+        }
     }
 
     #[cfg(test)]
@@ -152,7 +177,6 @@ impl PathCc {
         self.tokens >= -(self.max_burst_bytes() * 0.25)
     }
 
-    #[cfg(test)]
     pub fn next_send_delay(&mut self, bytes: usize, now: Instant) -> Duration {
         if self.inflight_bytes + bytes > self.cwnd_bytes() {
             return Duration::from_millis(2);
@@ -218,12 +242,16 @@ impl PathCc {
             let substantial = self.epoch_delivered >= 32 * 1024;
             let active_window = substantial && elapsed <= round_min.saturating_mul(3);
             let loaded = self.inflight_bytes >= self.cwnd_bytes() / 2 || self.delay_brake;
-            if self.round_count == 0 && active_window && loaded {
+            if self.seeded
+                && active_window
+                && (loaded || self.epoch_losses > 0 || bw_sample >= INITIAL_RATE_BPS)
+            {
+                self.seeded = false;
                 self.btl_bw_slots = [MIN_RATE_BPS; 8];
                 self.bw_slot = 0;
                 self.btl_bw_slots[0] = bw_sample;
                 self.startup_high_bw = bw_sample;
-            } else if active_window {
+            } else if !self.seeded && active_window {
                 let saturating = loaded || bw_sample > self.btl_bw_bytes_per_sec() * 0.85;
                 if saturating || bw_sample > self.btl_bw_bytes_per_sec() {
                     self.bw_slot = (self.bw_slot + 1) % self.btl_bw_slots.len();
@@ -235,6 +263,7 @@ impl PathCc {
             if total_ev >= 10 {
                 let inst_loss = f64::from(self.epoch_losses) / f64::from(total_ev);
                 self.loss_ratio = self.loss_ratio * 0.5 + inst_loss * 0.5;
+                self.loss_sample_at = Some(now);
                 if self.loss_ratio >= 0.20 {
                     // Only collapse rate on severe sustained congestion (>=20%), once per RTT epoch.
                     for slot in &mut self.btl_bw_slots {
@@ -285,6 +314,27 @@ impl PathCc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delivery_cost_reflects_queue_pressure_and_recent_data_loss() {
+        let mut cc = PathCc::new();
+        let start = Instant::now();
+        let rtt = Duration::from_millis(40);
+        let now = start + rtt;
+        for _ in 0..20 {
+            cc.on_send(1200, start);
+        }
+        for _ in 0..10 {
+            cc.on_loss(1200, now);
+        }
+        for _ in 0..10 {
+            cc.on_ack(1200, 1200, Some(rtt), now);
+        }
+        let cost = cc.delivery_cost_us(40_000, 0, now);
+        assert!(cost > 40_000);
+        assert!(cc.delivery_cost_us(40_000, 500_000, now) > cost);
+        assert_eq!(cc.delivery_cost_us(40_000, 0, now + RT_PROP_WINDOW), 40_000);
+    }
 
     #[test]
     fn isolated_one_percent_loss_does_not_collapse_cwnd_or_rate() {
@@ -359,5 +409,25 @@ mod tests {
         cc.on_send(full, t_active + Duration::from_millis(30));
         assert!(!cc.can_send(1440, t_active + Duration::from_millis(30)));
         assert!(cc.can_send_retx(1440, t_active + Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn sub_bdp_first_round_still_replaces_initial_seed_when_link_becomes_loaded() {
+        let mut cc = PathCc::new();
+        let t0 = Instant::now();
+        // Round 0: TCP slow-start delivers 64 KiB (>= 32 KiB active_window) with 0 inflight (!loaded).
+        cc.on_send(65_536, t0);
+        cc.on_ack(65_536, 65_536, Some(Duration::from_millis(30)), t0 + Duration::from_millis(30));
+        assert!(cc.btl_bw_bytes_per_sec() >= 50_000_000.0);
+
+        // Round 1: 50 Mbps (6.25 MB/s) link hits delay brake (+20 ms queue) on a 250 KiB epoch.
+        let t1 = t0 + Duration::from_millis(70);
+        cc.on_send(250_000, t0 + Duration::from_millis(30));
+        cc.on_ack(250_000, 250_000, Some(Duration::from_millis(50)), t1);
+        let measured = cc.btl_bw_bytes_per_sec();
+        assert!(
+            measured < 10_000_000.0 && measured > 5_000_000.0,
+            "initial 60 MB/s seed leaked into loaded link estimate: {measured}"
+        );
     }
 }

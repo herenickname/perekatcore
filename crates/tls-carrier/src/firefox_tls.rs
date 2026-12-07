@@ -530,6 +530,7 @@ pub(crate) struct FirefoxClient {
     wire_out: VecDeque<u8>,
     plain_in: VecDeque<u8>,
     buffer_limit: usize,
+    peer_max_plaintext: usize,
     peer_certs: Vec<CertificateDer<'static>>,
     negotiated_alpn: Option<Vec<u8>>,
     cert_req_context: Option<Vec<u8>>,
@@ -599,6 +600,7 @@ impl FirefoxClient {
             wire_out,
             plain_in: VecDeque::new(),
             buffer_limit: 256 * 1024,
+            peer_max_plaintext: MAX_PLAINTEXT_RECORD,
             peer_certs: Vec::new(),
             negotiated_alpn: None,
             cert_req_context: None,
@@ -678,7 +680,8 @@ impl FirefoxClient {
         let Some(tx) = self.tx_key.as_mut() else {
             return Err(proto_err("missing tx key"));
         };
-        for chunk in data.chunks(MAX_PLAINTEXT_RECORD) {
+        let chunk_limit = self.peer_max_plaintext.max(1);
+        for chunk in data.chunks(chunk_limit) {
             let rec = tx.encrypt_record(CONTENT_APPLICATION_DATA, chunk)?;
             self.wire_out.extend(rec);
         }
@@ -997,6 +1000,7 @@ impl FirefoxClient {
             return Err(proto_err("bad EncryptedExtensions length"));
         }
         let mut p = 2;
+        let mut saw_rsl = false;
         while p < body.len() {
             if p + 4 > body.len() {
                 return Err(proto_err("truncated EncryptedExtensions item"));
@@ -1019,6 +1023,18 @@ impl FirefoxClient {
                     return Err(proto_err("malformed ALPN response"));
                 }
                 self.negotiated_alpn = Some(edata[3..].to_vec());
+            } else if etype == 0x001c {
+                if saw_rsl || edata.len() != 2 {
+                    return Err(proto_err("invalid record_size_limit extension"));
+                }
+                saw_rsl = true;
+                let limit = u16::from_be_bytes([edata[0], edata[1]]);
+                if limit < 64 {
+                    return Err(proto_err("record_size_limit below 64"));
+                }
+                // RFC 8449 §4: TLS 1.3 RecordSizeLimit bounds TLSInnerPlaintext
+                // (content + 1-byte content type + padding).
+                self.peer_max_plaintext = (usize::from(limit) - 1).min(MAX_PLAINTEXT_RECORD);
             }
         }
         Ok(())
@@ -1264,7 +1280,8 @@ impl FirefoxClient {
             .tx_key
             .as_mut()
             .ok_or_else(|| proto_err("missing client hs tx key"))?;
-        for chunk in client_hs_flight.chunks(MAX_PLAINTEXT_RECORD) {
+        let chunk_limit = self.peer_max_plaintext.max(1);
+        for chunk in client_hs_flight.chunks(chunk_limit) {
             let rec = hs_tx.encrypt_record(CONTENT_HANDSHAKE, chunk)?;
             self.wire_out.extend(rec);
         }
@@ -1522,5 +1539,59 @@ mod tests {
         );
         assert_eq!(rsl, Some(0x4001));
         assert_eq!(sni_found.as_deref(), Some("www.photonengine.com"));
+    }
+
+    #[test]
+    fn firefox_client_honors_rfc8449_record_size_limit_and_rejects_under_64() {
+        let mut roots = RootCertStore::empty();
+        roots.extend([rustls::pki_types::TrustAnchor {
+            subject: (&b"\x30\x00"[..]).into(),
+            subject_public_key_info: (&b"\x30\x00"[..]).into(),
+            name_constraints: None,
+        }]);
+        let rng = SystemRandom::new();
+        let pkcs8 = ring::signature::EcdsaKeyPair::generate_pkcs8(
+            &ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING,
+            &rng,
+        )
+        .unwrap();
+        let key = PrivateKeyDer::Pkcs8(pkcs8.as_ref().to_vec().into());
+        let fc = FirefoxConfig::new(
+            roots,
+            Vec::new(),
+            key,
+            ServerName::try_from("www.photonengine.com".to_owned()).unwrap(),
+            vec![b"h2".to_vec()],
+        )
+        .unwrap();
+        let mut client = FirefoxClient::new(fc).unwrap();
+        client.wire_out.clear();
+
+        // record_size_limit < 64 must be rejected per RFC 8449 §4.
+        let bad_ee = [0x00, 0x06, 0x00, 0x1c, 0x00, 0x02, 0x00, 63];
+        assert!(client.handle_encrypted_extensions(&bad_ee).is_err());
+
+        // Negotiate record_size_limit = 257 (max 256 application bytes + 1 content_type byte).
+        let ok_ee = [0x00, 0x06, 0x00, 0x1c, 0x00, 0x02, 0x01, 0x01];
+        client.handle_encrypted_extensions(&ok_ee).unwrap();
+        assert_eq!(client.peer_max_plaintext, 256);
+
+        let suite = Suite::from_id(0x1301).unwrap();
+        client.tx_key = Some(TrafficKey::from_secret(suite, vec![0x42; 32]).unwrap());
+        client.phase = HandshakePhase::Connected;
+        client.write_plaintext(&[0xAB; 600]).unwrap();
+
+        // Expect 3 TLS 1.3 records: 256+1+16=273, 256+1+16=273, 88+1+16=105 ciphertext bytes.
+        let wire: Vec<u8> = client.wire_out.drain(..).collect();
+        let mut p = 0;
+        let mut rec_cipher_lens = Vec::new();
+        while p < wire.len() {
+            assert_eq!(&wire[p..p + 3], &[CONTENT_APPLICATION_DATA, 0x03, 0x03]);
+            let clen = usize::from(u16::from_be_bytes([wire[p + 3], wire[p + 4]]));
+            rec_cipher_lens.push(clen);
+            p += 5 + clen;
+        }
+        assert_eq!(p, wire.len());
+        assert_eq!(rec_cipher_lens, vec![273, 273, 105]);
     }
 }

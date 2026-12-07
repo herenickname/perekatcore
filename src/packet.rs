@@ -3,6 +3,37 @@ use perekat_gateway::GatewayConfig;
 use perekat_path_policy::TrafficClass;
 use std::net::Ipv4Addr;
 
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+pub struct UdpFlow {
+    endpoints: [u8; 8],
+    ports: [u8; 4],
+}
+
+/// NFQUEUE can copy just a prefix. Still validate the wire lengths against
+/// the original datagram, and never interpret padding as application data.
+pub fn udp_prefix(frame: &[u8], original_len: usize) -> Option<(UdpFlow, &[u8])> {
+    if frame.len() < 28 || frame[0] >> 4 != 4 || frame[9] != 17 {
+        return None;
+    }
+    let header = usize::from(frame[0] & 15) * 4;
+    let end = usize::from(u16::from_be_bytes([frame[2], frame[3]]));
+    if header < 20 || end > original_len || u16::from_be_bytes([frame[6], frame[7]]) & 0x3fff != 0 {
+        return None;
+    }
+    let udp = frame.get(header..end.min(frame.len()))?;
+    let len = usize::from(u16::from_be_bytes(udp.get(4..6)?.try_into().ok()?));
+    if len < 8 || header + len > end {
+        return None;
+    }
+    Some((
+        UdpFlow {
+            endpoints: frame[12..20].try_into().ok()?,
+            ports: udp[..4].try_into().ok()?,
+        },
+        udp.get(8..len.min(udp.len()))?,
+    ))
+}
+
 pub fn allowed_service_ip(service: Ipv4Addr, cfg: &Config) -> bool {
     if let Some(GatewayConfig::Server {
         egress_source_ip, ..
@@ -325,6 +356,23 @@ mod tests {
         }
         finish_header(&mut ip);
         ip
+    }
+
+    #[test]
+    fn udp_queue_prefix_checks_wire_lengths_and_excludes_padding() {
+        let mut frame = test_datagram(80, 0x4000);
+        frame[0] = 0x46;
+        frame[9] = 17;
+        frame[28..30].copy_from_slice(&40u16.to_be_bytes());
+        assert_eq!(udp_prefix(&frame, 80).unwrap().1, &frame[32..64]);
+        assert_eq!(udp_prefix(&frame[..42], 80).unwrap().1, &frame[32..42]);
+        assert!(udp_prefix(&frame[..42], 42).is_none());
+        assert!(udp_prefix(&frame[..31], 80).is_none());
+        frame[28..30].copy_from_slice(&70u16.to_be_bytes());
+        assert!(udp_prefix(&frame, 80).is_none());
+        frame[28..30].copy_from_slice(&40u16.to_be_bytes());
+        frame[6] = 0x20;
+        assert!(udp_prefix(&frame, 80).is_none());
     }
 
     #[test]

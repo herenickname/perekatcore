@@ -1,5 +1,6 @@
 use crate::{
-    quic_sni::{self, Flight, Flow, Found},
+    packet::{udp_prefix, UdpFlow},
+    quic_sni::{Flight, Found},
     routing::Policy,
 };
 use nfq::{Message, Queue, Verdict};
@@ -31,6 +32,15 @@ impl Pending {
         }
     }
 }
+fn check_verdict_result(res: io::Result<()>) -> io::Result<()> {
+    match res {
+        Ok(()) => Ok(()),
+        // A packet held during fragment assembly (up to 40 ms) may already have
+        // expired or its ingress/egress device may have disappeared.
+        Err(err) if err.raw_os_error() == Some(libc::ENOENT) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
 fn send(queue: &mut Queue, mut msg: Message, direct: bool) -> io::Result<()> {
     msg.set_nfmark(if direct {
         perekat_gateway::DIRECT
@@ -38,7 +48,7 @@ fn send(queue: &mut Queue, mut msg: Message, direct: bool) -> io::Result<()> {
         perekat_gateway::TUNNEL
     });
     msg.set_verdict(Verdict::Accept);
-    queue.verdict(msg)
+    check_verdict_result(queue.verdict(msg))
 }
 pub struct Worker {
     stop: Arc<AtomicBool>,
@@ -85,10 +95,10 @@ impl Worker {
     }
 }
 fn run(mut q: Queue, policy: &Policy, stop: &AtomicBool) -> io::Result<()> {
-    let mut pending = HashMap::<Flow, Pending>::new();
+    let mut pending = HashMap::<UdpFlow, Pending>::new();
     // The kernel can enqueue more than one datagram before a verdict has
     // installed the conntrack mark. Apply one decision to those queued copies.
-    let mut recent = HashMap::<Flow, (bool, Instant)>::new();
+    let mut recent = HashMap::<UdpFlow, (bool, Instant)>::new();
     while !stop.load(Ordering::Acquire) {
         recent.retain(|_, (_, t)| t.elapsed() < Duration::from_millis(250));
         let expired: Vec<_> = pending
@@ -109,7 +119,12 @@ fn run(mut q: Queue, policy: &Policy, stop: &AtomicBool) -> io::Result<()> {
         }
         let msg = match q.recv() {
             Ok(msg) => msg,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e)
+                if e.kind() == io::ErrorKind::Interrupted
+                    || e.raw_os_error() == Some(libc::ENOBUFS) =>
+            {
+                continue;
+            }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 let mut fd = libc::pollfd {
                     fd: q.as_raw_fd(),
@@ -135,7 +150,7 @@ fn run(mut q: Queue, policy: &Policy, stop: &AtomicBool) -> io::Result<()> {
             }
             Err(e) => return Err(e),
         };
-        let Some((flow, body)) = quic_sni::from_ipv4(msg.get_payload()) else {
+        let Some((flow, body)) = udp_prefix(msg.get_payload(), msg.get_payload().len()) else {
             send(&mut q, msg, false)?;
             continue;
         };
@@ -166,4 +181,18 @@ fn run(mut q: Queue, policy: &Policy, stop: &AtomicBool) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verdict_enoent_is_ignored_while_other_errors_propagate() {
+        assert!(check_verdict_result(Ok(())).is_ok());
+        assert!(check_verdict_result(Err(io::Error::from_raw_os_error(libc::ENOENT))).is_ok());
+        let err =
+            check_verdict_result(Err(io::Error::from_raw_os_error(libc::EBADF))).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EBADF));
+    }
 }

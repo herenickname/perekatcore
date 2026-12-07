@@ -13,7 +13,7 @@ use std::{
     path::Path,
 };
 
-pub const USAGE:&str="perekatd init --out DIR --client-ip IP --server-ip IP --lan-interface IFACE --lan-cidr CIDR --server-interface IFACE [--egress-ip IP] [--server-endpoint IP] [--sni DOMAIN]\nperekatd install --config FILE\nperekatd status --config FILE";
+pub const USAGE:&str="perekatd init --out DIR --client-ip IP --server-ip IP --lan-interface IFACE --lan-cidr CIDR --server-interface IFACE [--bittorrent-interface IFACE] [--egress-ip IP] [--server-endpoint IP] [--sni DOMAIN] [--dns IP:PORT] [--direct-dns IP:PORT]\nperekatd install --config FILE\nperekatd status --config FILE";
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut f = fs::OpenOptions::new()
@@ -28,9 +28,13 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub fn init(args: &[String]) -> Result<()> {
     let mut opts = BTreeMap::new();
     for pair in args.chunks(2) {
+        let option = match pair[0].as_str() {
+            "--warp-interface" => "--bittorrent-interface",
+            option => option,
+        };
         if pair.len() != 2
             || !matches!(
-                pair[0].as_str(),
+                option,
                 "--out"
                     | "--client-ip"
                     | "--server-ip"
@@ -38,10 +42,13 @@ pub fn init(args: &[String]) -> Result<()> {
                     | "--lan-interface"
                     | "--lan-cidr"
                     | "--server-interface"
+                    | "--bittorrent-interface"
                     | "--egress-ip"
                     | "--sni"
+                    | "--dns"
+                    | "--direct-dns"
             )
-            || opts.insert(pair[0].as_str(), pair[1].as_str()).is_some()
+            || opts.insert(option, pair[1].as_str()).is_some()
         {
             return Err(USAGE.into());
         }
@@ -67,6 +74,13 @@ pub fn init(args: &[String]) -> Result<()> {
         .map(|s| s.parse())
         .transpose()?
         .unwrap_or(server_ip);
+    let dns_upstream: Option<std::net::SocketAddr> =
+        opts.get("--dns").map(|s| s.parse()).transpose()?;
+    let direct_dns_upstream: Option<std::net::SocketAddr> =
+        opts.get("--direct-dns").map(|s| s.parse()).transpose()?;
+    if direct_dns_upstream.is_some() && dns_upstream.is_none() {
+        return Err("--direct-dns requires --dns".into());
+    }
     let server_sni = opts.get("--sni").copied().unwrap_or("perekat.internal");
     if server_sni.is_empty()
         || server_sni.len() > 253
@@ -123,6 +137,8 @@ pub fn init(args: &[String]) -> Result<()> {
         gateway: Value,
         enable_ip_forward: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
+        dns: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         routing: Option<Value>,
         #[serde(skip_serializing_if = "Option::is_none")]
         socks: Option<Value>,
@@ -156,10 +172,26 @@ pub fn init(args: &[String]) -> Result<()> {
                 gateway: if client {
                     json!({"mode":"client","lan_interface":lan,"source_cidr":cidr,"table_id":48060,"rule_priority":18060})
                 } else {
-                    json!({"mode":"server","egress_interface":wan,"egress_source_ip":exit_ip})
+                    let mut gateway = json!({"mode":"server","egress_interface":wan,"egress_source_ip":exit_ip});
+                    if let Some(iface) = opts.get("--bittorrent-interface") {
+                        gateway["bittorrent"] = json!({"interface": iface});
+                    }
+                    gateway
                 },
                 enable_ip_forward: true,
-                routing: client.then(|| json!({})),
+                dns: client.then_some(dns_upstream).flatten().map(|up| {
+                    json!({
+                        "upstream": up,
+                        "trusted_clients": ["127.0.0.0/8", "::1/128", cidr.to_string()]
+                    })
+                }),
+                routing: client.then(|| {
+                    let mut r = json!({});
+                    if let Some(up) = direct_dns_upstream {
+                        r["direct_dns"] = json!({"upstream": up});
+                    }
+                    r
+                }),
                 socks: client.then(|| json!({"direct":"127.0.0.1:1081","tunnel":"127.0.0.1:1082"})),
                 traffic: json!({"multipath_tcp":true}),
                 split_tcp: json!({"enabled":true}),
@@ -433,4 +465,71 @@ WantedBy=multi-user.target
 #[cfg(not(target_os = "linux"))]
 pub fn install(_: &Path) -> Result<()> {
     Err("install requires Linux systemd".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn init_supports_optional_dns_upstreams_for_socks_and_lan() {
+        let base = std::env::temp_dir().join(format!(
+            "perekat_setup_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        let common = |out: &Path, extra: &[&str]| -> Vec<String> {
+            let mut v = vec![
+                "--out".to_string(),
+                out.to_str().unwrap().to_string(),
+                "--client-ip".to_string(),
+                "192.0.2.10".to_string(),
+                "--server-ip".to_string(),
+                "198.51.100.20".to_string(),
+                "--lan-interface".to_string(),
+                "eth1".to_string(),
+                "--lan-cidr".to_string(),
+                "192.168.50.0/24".to_string(),
+                "--server-interface".to_string(),
+                "eth0".to_string(),
+            ];
+            v.extend(extra.iter().map(|s| (*s).to_string()));
+            v
+        };
+
+        // --direct-dns without --dns must be rejected cleanly.
+        let bad_dir = base.join("bad");
+        assert!(init(&common(&bad_dir, &["--direct-dns", "192.0.2.53:53"])).is_err());
+
+        // With --dns and --direct-dns, client.json embeds validated DNS settings.
+        let ok_dir = base.join("with_dns");
+        init(&common(
+            &ok_dir,
+            &["--dns", "10.77.0.2:5300", "--direct-dns", "192.0.2.53:53"],
+        ))
+        .unwrap();
+        let client_cfg = Config::load(&ok_dir.join("client.json")).unwrap();
+        assert_eq!(
+            client_cfg.dns.as_ref().unwrap().upstream,
+            "10.77.0.2:5300".parse().unwrap()
+        );
+        assert_eq!(
+            client_cfg
+                .routing
+                .as_ref()
+                .unwrap()
+                .direct_dns
+                .as_ref()
+                .unwrap()
+                .upstream,
+            "192.0.2.53:53".parse().unwrap()
+        );
+        let server_cfg = Config::load(&ok_dir.join("server.json")).unwrap();
+        assert!(server_cfg.dns.is_none());
+        let _ = fs::remove_dir_all(&base);
+    }
 }

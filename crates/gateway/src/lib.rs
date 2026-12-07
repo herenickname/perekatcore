@@ -15,7 +15,44 @@ pub enum GatewayConfig {
     Server {
         egress_interface: String,
         egress_source_ip: Ipv4Addr,
+        #[serde(
+            default,
+            alias = "bittorrent_warp",
+            skip_serializing_if = "Option::is_none"
+        )]
+        bittorrent: Option<BitTorrentConfig>,
     },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BitTorrentConfig {
+    pub interface: String,
+    #[serde(default = "bittorrent_table")]
+    pub table_id: u32,
+    #[serde(default = "bittorrent_priority")]
+    pub rule_priority: u32,
+    #[serde(default = "bittorrent_queue")]
+    pub queue: u16,
+    #[serde(default = "bittorrent_tcp_port")]
+    pub tcp_port: u16,
+}
+
+fn bittorrent_table() -> u32 {
+    48061
+}
+fn bittorrent_priority() -> u32 {
+    18061
+}
+fn bittorrent_queue() -> u16 {
+    481
+}
+fn bittorrent_tcp_port() -> u16 {
+    48061
+}
+
+fn valid_policy_ids(table: u32, priority: u32) -> bool {
+    (256..=2_147_483_647).contains(&table) && (1..32766).contains(&priority)
 }
 
 fn invalid(s: &str) -> io::Error {
@@ -52,8 +89,7 @@ impl GatewayConfig {
                 if !interface(lan_interface) || lan_interface == tun {
                     return Err(invalid("distinct LAN interface required"));
                 }
-                if !(256..=2_147_483_647).contains(table_id) || !(1..32766).contains(rule_priority)
-                {
+                if !valid_policy_ids(*table_id, *rule_priority) {
                     return Err(invalid(
                         "use a non-system routing table and rule priority 1..32765",
                     ));
@@ -71,6 +107,7 @@ impl GatewayConfig {
             Self::Server {
                 egress_interface,
                 egress_source_ip,
+                bittorrent,
             } => {
                 if !interface(egress_interface)
                     || egress_interface == tun
@@ -82,9 +119,25 @@ impl GatewayConfig {
                         "distinct egress interface and unicast egress source IP required",
                     ));
                 }
+                if let Some(egress) = bittorrent {
+                    if !interface(&egress.interface)
+                        || egress.interface == tun
+                        || egress.interface == *egress_interface
+                        || egress.tcp_port == 0
+                        || !valid_policy_ids(egress.table_id, egress.rule_priority)
+                    {
+                        return Err(invalid("bittorrent requires a distinct interface, nonzero TCP port, non-system routing table and priority 1..32765"));
+                    }
+                }
             }
         }
         Ok(())
+    }
+    pub fn bittorrent(&self) -> Option<&BitTorrentConfig> {
+        match self {
+            Self::Server { bittorrent, .. } => bittorrent.as_ref(),
+            Self::Client { .. } => None,
+        }
     }
     #[cfg(target_os = "linux")]
     fn physical(&self) -> &str {
@@ -127,6 +180,12 @@ impl Gateway {
     pub fn close(&mut self) -> io::Result<()> {
         Ok(())
     }
+    pub fn bittorrent_ifindex(&self) -> Option<u32> {
+        None
+    }
+    pub fn restore_bittorrent_route(&self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -146,11 +205,48 @@ mod tests {
             .is_err());
         assert!(serde_json::from_str::<GatewayConfig>(r#"{"mode":"server","egress_interface":"wan0","egress_source_ip":"192.0.2.1","lan_interface":"bad"}"#).is_err());
     }
+
+    #[test]
+    fn reads_legacy_bittorrent_key_and_serializes_the_current_name() {
+        let legacy = serde_json::json!({"mode":"server","egress_interface":"wan0","egress_source_ip":"192.0.2.1","bittorrent_warp":{"interface":"vpn0"}});
+        let parsed: GatewayConfig = serde_json::from_value(legacy).unwrap();
+        let encoded = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(encoded["bittorrent"]["interface"], "vpn0");
+        assert!(encoded.get("bittorrent_warp").is_none());
+    }
+
+    #[test]
+    fn validates_bittorrent_interfaces_and_routing_resources() {
+        let valid = serde_json::json!({"mode":"server","egress_interface":"wan0","egress_source_ip":"192.0.2.1","bittorrent":{"interface":"vpn0"}});
+        let check = |value| {
+            let cfg: GatewayConfig = serde_json::from_value(value).unwrap();
+            cfg.validate(
+                "pk0",
+                Ipv4Addr::new(10, 77, 0, 1),
+                Ipv4Addr::new(10, 77, 0, 2),
+            )
+        };
+        assert!(check(valid.clone()).is_ok());
+        for (field, value) in [
+            ("interface", serde_json::json!("pk0")),
+            ("interface", serde_json::json!("wan0")),
+            ("interface", serde_json::json!("lo")),
+            ("tcp_port", serde_json::json!(0)),
+            ("table_id", serde_json::json!(254)),
+            ("rule_priority", serde_json::json!(32766)),
+        ] {
+            let mut cfg = valid.clone();
+            cfg["bittorrent"][field] = value;
+            assert!(check(cfg).is_err());
+        }
+    }
 }
 
 /// Reserved packet/connection marks for managed client routing.
 pub const DIRECT: u32 = 0x504b01;
 pub const TUNNEL: u32 = 0x504b02;
+/// Reserved packet/socket and conntrack mark for the server BitTorrent egress.
+pub const BITTORRENT: u32 = 0x504b03;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientPolicy {

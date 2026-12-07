@@ -1,4 +1,4 @@
-use super::{invalid, ClientPolicy, GatewayConfig, DIRECT, TUNNEL};
+use super::{invalid, ClientPolicy, GatewayConfig, BITTORRENT, DIRECT, TUNNEL};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -106,6 +106,38 @@ fn require_address(iface: &str, want: Ipv4Addr) -> io::Result<()> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct BitTorrentLink {
+    ifindex: u32,
+    source: Ipv4Addr,
+}
+
+fn bittorrent_link(cfg: &GatewayConfig) -> io::Result<Option<BitTorrentLink>> {
+    let Some(egress) = cfg.bittorrent() else {
+        return Ok(None);
+    };
+    let value = json(
+        "ip",
+        &["-4", "-j", "addr", "show", "dev", &egress.interface],
+    )?;
+    let link = list(&value)?
+        .first()
+        .ok_or_else(|| invalid("missing BitTorrent egress interface"))?;
+    let ifindex = numeric(&link["ifindex"])
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n > 0)
+        .ok_or_else(|| bad("missing BitTorrent egress ifindex"))?;
+    let source = list(&link["addr_info"])?
+        .iter()
+        .filter(|a| a["scope"] == "global" && a["secondary"] != true && a["deprecated"] != true)
+        .filter_map(|a| a["local"].as_str()?.parse().ok())
+        .find(|addr| super::unicast(*addr) && !addr.is_link_local())
+        .ok_or_else(|| {
+            invalid("BitTorrent egress interface requires a primary IPv4 address with global scope")
+        })?;
+    Ok(Some(BitTorrentLink { ifindex, source }))
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct Spec {
     tun: String,
@@ -124,6 +156,8 @@ struct Lease {
     metric: u32,
     tun_index: u32,
     physical_index: u32,
+    #[serde(default, alias = "warp_link", skip_serializing_if = "Option::is_none")]
+    bittorrent_link: Option<BitTorrentLink>,
     // A complete structural readback detects changes inside our table. During
     // initial creation / atomic rebind, member comments identify the transaction.
     nft_snapshot: Option<Vec<Value>>,
@@ -383,12 +417,66 @@ impl Lease {
                 ));
             }
             GatewayConfig::Server {
-                egress_source_ip, ..
+                egress_source_ip,
+                bittorrent,
+                ..
             } => {
                 rules.push((
                     "ingress",
                     format!("meta iif {i} ip saddr != {} drop", self.spec.peer),
                 ));
+                if let (Some(egress), Some(link)) = (bittorrent, self.bittorrent_link) {
+                    let egress_index = link.ifindex;
+                    let peer = self.spec.peer;
+                    chains.extend([
+                        (
+                            "bittorrent_classify",
+                            "type filter hook prerouting priority -155; policy accept;",
+                        ),
+                        ("bittorrent_udp", ""),
+                        (
+                            "bittorrent_commit",
+                            "type filter hook prerouting priority -150; policy accept;",
+                        ),
+                        (
+                            "bittorrent_tcp",
+                            "type nat hook prerouting priority dstnat; policy accept;",
+                        ),
+                        (
+                            "bittorrent_output",
+                            "type filter hook output priority filter; policy accept;",
+                        ),
+                    ]);
+                    rules.push((
+                        "bittorrent_output",
+                        format!("meta mark {BITTORRENT} meta oif != {egress_index} drop"),
+                    ));
+                    rules.push(("bittorrent_tcp", format!("meta iif {i} ip saddr {peer} tcp dport != 0 fib daddr type unicast dnat to {}:{}", self.spec.local, egress.tcp_port)));
+                    rules.push(("bittorrent_classify", format!("meta iif {i} ip saddr {peer} ip protocol udp ct direction original jump bittorrent_udp")));
+                    rules.push((
+                        "bittorrent_udp",
+                        format!("ct mark {BITTORRENT} meta mark set {BITTORRENT} return"),
+                    ));
+                    // SNAT has already chosen the egress for a confirmed tuple, even
+                    // before its first reply. Never queue that tuple or change its path.
+                    rules.push(("bittorrent_udp", "ct status confirmed return".into()));
+                    rules.push(("bittorrent_udp", "fib daddr type != unicast return".into()));
+                    // Queue all unconfirmed siblings. Otherwise a nonsignature
+                    // second datagram can establish WAN NAT ahead of the first verdict.
+                    rules.push(("bittorrent_udp", format!("queue num {}", egress.queue)));
+                    // NF_ACCEPT resumes at the next hook, so persist the verdict there.
+                    rules.push(("bittorrent_commit", format!("meta iif {i} ip saddr {peer} ip protocol udp meta mark {BITTORRENT} ct direction original ct mark != {BITTORRENT} ct mark set {BITTORRENT}")));
+                    rules.extend([
+                        ("forward_guard", format!("meta iif {i} ct mark {BITTORRENT} meta oif != {egress_index} drop")),
+                        ("forward_guard", format!("meta iif {i} meta oif {egress_index} ct direction original ct mark {BITTORRENT} accept")),
+                        ("forward_guard", format!("meta iif {egress_index} ip daddr {peer} meta oif != {i} drop")),
+                        ("forward_guard", format!("meta iif {egress_index} meta oif {i} ip daddr {peer} ct direction reply ct mark {BITTORRENT} ct state {{ established, related }} accept")),
+                        ("forward_guard", format!("meta iif {p} meta oif {i} ct mark {BITTORRENT} drop")),
+                        // Static SNAT retains the marked conntrack entry when the device
+                        // goes down. Masquerade would forget the route of opaque followups.
+                        ("egress_nat", format!("meta iif {i} meta oif {egress_index} ip saddr {peer} ct mark {BITTORRENT} snat to {}", link.source)),
+                    ]);
+                }
                 rules.push((
                     "forward_guard",
                     format!("meta iif {i} meta oif != {p} drop"),
@@ -579,8 +667,19 @@ impl Lease {
                 want.insert(format!("{}.{name}", self.token));
             }
         }
+        // A crash between an atomic nft transaction and saving its snapshot
+        // leaves only the owner token and per-member comments to verify. Older
+        // server leases used a different prefix on this exact set of chains.
+        let legacy_chains = self.spec.cfg.bittorrent().is_some()
+            && rows
+                .iter()
+                .any(|row| row["chain"]["name"] == "warp_classify");
         for (chain, _) in &plan.chains {
-            want.insert(format!("{}.{}", self.token, chain));
+            if let Some(suffix) = chain.strip_prefix("bittorrent_").filter(|_| legacy_chains) {
+                want.insert(format!("{}.warp_{suffix}", self.token));
+            } else {
+                want.insert(format!("{}.{}", self.token, chain));
+            }
         }
         for k in 0..plan.rules.len() {
             want.insert(format!("{}.r{k}", self.token));
@@ -619,25 +718,64 @@ impl Lease {
 #[derive(Default, Debug)]
 struct Routing {
     black: bool,
-    tun: bool,
+    default_dev: bool,
     rule: bool,
 }
+
+enum RuleSelector<'a> {
+    Mark(u32),
+    Lan(&'a str, ipnet::Ipv4Net),
+}
+struct PolicyRoute<'a> {
+    device: &'a str,
+    ifindex: u32,
+    table_id: u32,
+    priority: u32,
+    selector: RuleSelector<'a>,
+}
+
 impl Lease {
+    fn policy_route(&self) -> Option<PolicyRoute<'_>> {
+        match &self.spec.cfg {
+            GatewayConfig::Client {
+                lan_interface,
+                source_cidr,
+                table_id,
+                rule_priority,
+            } => Some(PolicyRoute {
+                device: &self.spec.tun,
+                ifindex: self.tun_index,
+                table_id: *table_id,
+                priority: *rule_priority,
+                selector: if self.spec.policy.is_some() {
+                    RuleSelector::Mark(TUNNEL)
+                } else {
+                    RuleSelector::Lan(lan_interface, *source_cidr)
+                },
+            }),
+            GatewayConfig::Server {
+                bittorrent: Some(egress),
+                ..
+            } => Some(PolicyRoute {
+                device: &egress.interface,
+                ifindex: self.bittorrent_link?.ifindex,
+                table_id: egress.table_id,
+                priority: egress.rule_priority,
+                selector: RuleSelector::Mark(BITTORRENT),
+            }),
+            _ => None,
+        }
+    }
+
     fn inspect_routing(&self) -> io::Result<Routing> {
         let mut state = Routing::default();
-        let GatewayConfig::Client {
-            source_cidr,
-            table_id,
-            rule_priority,
-            ref lan_interface,
-        } = self.spec.cfg
-        else {
+        let Some(plan) = self.policy_route() else {
             return Ok(state);
         };
         let routes = json("ip", &["-4", "-j", "-N", "route", "show", "table", "all"])?;
         for r in list(&routes)?
             .iter()
-            .filter(|r| numeric(&r["table"]) == Some(u64::from(table_id)))
+            .filter(|r| numeric(&r["table"]) == Some(u64::from(plan.table_id)))
         {
             let keys = [
                 "dst", "type", "dev", "table", "scope", "protocol", "metric", "flags",
@@ -671,14 +809,14 @@ impl Lease {
             } else if (r.get("type").is_none()
                 || r["type"] == "unicast"
                 || numeric(&r["type"]) == Some(1))
-                && r["dev"] == self.spec.tun
+                && r["dev"] == plan.device
                 && numeric(&r["metric"]) == Some(u64::from(self.metric))
-                && !state.tun
+                && !state.default_dev
             {
-                if current_index(&self.spec.tun, true)? != self.tun_index {
-                    return Err(conflict("route points to a replaced tunnel"));
+                if current_index(plan.device, plan.device == self.spec.tun)? != plan.ifindex {
+                    return Err(conflict("route points to a replaced gateway interface"));
                 }
-                state.tun = true;
+                state.default_dev = true;
             } else {
                 return Err(conflict(format!(
                     "unexpected route in owned gateway table: {r}"
@@ -687,37 +825,40 @@ impl Lease {
         }
         let entries = json("ip", &["-4", "-j", "-N", "rule", "show"])?;
         for r in list(&entries)? {
-            if numeric(&r["priority"]) != Some(u64::from(rule_priority))
-                && numeric(&r["table"]) != Some(u64::from(table_id))
+            if numeric(&r["priority"]) != Some(u64::from(plan.priority))
+                && numeric(&r["table"]) != Some(u64::from(plan.table_id))
             {
                 continue;
             }
             let src = r["src"].as_str().unwrap_or("");
-            let cidr_ok = src == source_cidr.to_string()
-                || (src == source_cidr.network().to_string()
-                    && numeric(&r["srclen"]).unwrap_or(32) == u64::from(source_cidr.prefix_len()));
             let allowed = [
                 "priority", "src", "srclen", "table", "iif", "protocol", "action", "flags",
                 "family", "fwmark",
             ];
-            let managed = self.spec.policy.is_some();
-            let selector_ok = if managed {
-                let mark = r["fwmark"]
-                    .as_str()
-                    .and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
-                    .or_else(|| numeric(&r["fwmark"]));
-                src == "all"
-                    && mark == Some(u64::from(TUNNEL))
-                    && r.get("iif").is_none()
-                    && r.get("fwmask").is_none()
-            } else {
-                cidr_ok && r["iif"] == lan_interface.as_str() && r.get("fwmark").is_none()
+            let selector_ok = match plan.selector {
+                RuleSelector::Mark(want) => {
+                    let mark = r["fwmark"]
+                        .as_str()
+                        .and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
+                        .or_else(|| numeric(&r["fwmark"]));
+                    src == "all"
+                        && mark == Some(u64::from(want))
+                        && r.get("iif").is_none()
+                        && r.get("fwmask").is_none()
+                }
+                RuleSelector::Lan(lan_interface, source_cidr) => {
+                    let cidr_ok = src == source_cidr.to_string()
+                        || (src == source_cidr.network().to_string()
+                            && numeric(&r["srclen"]).unwrap_or(32)
+                                == u64::from(source_cidr.prefix_len()));
+                    cidr_ok && r["iif"] == lan_interface && r.get("fwmark").is_none()
+                }
             };
             if state.rule
                 || !selector_ok
                 || numeric(&r["protocol"]) != Some(PROTOCOL)
-                || numeric(&r["priority"]) != Some(u64::from(rule_priority))
-                || numeric(&r["table"]) != Some(u64::from(table_id))
+                || numeric(&r["priority"]) != Some(u64::from(plan.priority))
+                || numeric(&r["table"]) != Some(u64::from(plan.table_id))
                 || !r
                     .as_object()
                     .is_some_and(|o| o.keys().all(|k| allowed.contains(&k.as_str())))
@@ -731,34 +872,27 @@ impl Lease {
         Ok(state)
     }
     fn route(&self, add: bool, black: bool) -> io::Result<()> {
-        let GatewayConfig::Client { table_id, .. } = self.spec.cfg else {
+        let Some(plan) = self.policy_route() else {
             return Ok(());
         };
-        let table = table_id.to_string();
+        let table = plan.table_id.to_string();
         let metric = (self.metric + u32::from(black)).to_string();
         let mut args = vec!["-4", "route", if add { "add" } else { "del" }];
         if black {
             args.extend(["blackhole", "default"])
         } else {
-            args.extend(["default", "dev", &self.spec.tun])
+            args.extend(["default", "dev", plan.device])
         }
         args.extend(["table", &table, "proto", "222", "metric", &metric]);
         ip(&args)
     }
     fn rule(&self, add: bool) -> io::Result<()> {
-        let GatewayConfig::Client {
-            table_id,
-            rule_priority,
-            ref lan_interface,
-            source_cidr,
-        } = self.spec.cfg
-        else {
+        let Some(plan) = self.policy_route() else {
             return Ok(());
         };
-        let priority = rule_priority.to_string();
-        let source = source_cidr.to_string();
-        let table = table_id.to_string();
-        let mark = TUNNEL.to_string();
+        let priority = plan.priority.to_string();
+        let table = plan.table_id.to_string();
+        let selector_value;
         let mut args = vec![
             "-4",
             "rule",
@@ -766,10 +900,15 @@ impl Lease {
             "priority",
             &priority,
         ];
-        if self.spec.policy.is_some() {
-            args.extend(["fwmark", &mark]);
-        } else {
-            args.extend(["from", &source, "iif", lan_interface]);
+        match plan.selector {
+            RuleSelector::Mark(mark) => {
+                selector_value = mark.to_string();
+                args.extend(["fwmark", &selector_value]);
+            }
+            RuleSelector::Lan(interface, cidr) => {
+                selector_value = cidr.to_string();
+                args.extend(["from", &selector_value, "iif", interface]);
+            }
         }
         args.extend(["lookup", &table, "protocol", "222"]);
         ip(&args)
@@ -825,12 +964,21 @@ impl Gateway {
         }
         require_address(tun, local)?;
         let physical = current_index(cfg.physical(), false)?;
+        let bittorrent_link = bittorrent_link(cfg)?;
         if let GatewayConfig::Server {
             egress_interface,
             egress_source_ip,
+            ..
         } = cfg
         {
             require_address(egress_interface, *egress_source_ip)?;
+            if bittorrent_link
+                .is_some_and(|link| [local, peer, *egress_source_ip].contains(&link.source))
+            {
+                return Err(invalid(
+                    "BitTorrent egress needs an IPv4 source distinct from the WAN and tunnel addresses",
+                ));
+            }
         }
         let spec = Spec {
             tun: tun.to_owned(),
@@ -849,6 +997,10 @@ impl Gateway {
                 || !(1000..1_000_001_000).contains(&state.metric)
                 || state.tun_index == 0
                 || state.physical_index == 0
+                || state
+                    .bittorrent_link
+                    .is_some_and(|link| link.ifindex == 0 || !super::unicast(link.source))
+                || state.bittorrent_link.is_some() != state.spec.cfg.bittorrent().is_some()
             {
                 return Err(bad("invalid gateway lease fields"));
             }
@@ -876,6 +1028,7 @@ impl Gateway {
                     token,
                     tun_index: index,
                     physical_index: physical,
+                    bittorrent_link,
                     nft_snapshot: None,
                     arp_before: None,
                 }
@@ -889,13 +1042,16 @@ impl Gateway {
         };
         let routing = gateway.lease.inspect_routing()?;
         let previous = gateway.lease.nft_table()?;
-        if !recovering && (routing.rule || routing.black || routing.tun || previous.is_some()) {
+        if !recovering
+            && (routing.rule || routing.black || routing.default_dev || previous.is_some())
+        {
             return Err(conflict("gateway resources are already in use"));
         }
         // Retain surviving blackhole and rule across a crashed daemon's TUN rebind.
         // Replacing only our nft table in a single transaction keeps its guard continuous.
         gateway.lease.tun_index = index;
         gateway.lease.physical_index = physical;
+        gateway.lease.bittorrent_link = bittorrent_link;
         gateway.lease.nft_snapshot = None;
         gateway.store.save(&gateway.lease)?;
         if let Err(e) = gateway.install(previous.map(|(h, _)| h), routing) {
@@ -916,8 +1072,11 @@ impl Gateway {
         self.check_namespace()?;
         if current_index(&self.lease.spec.tun, true)? != self.lease.tun_index
             || current_index(self.lease.spec.cfg.physical(), false)? != self.lease.physical_index
+            || bittorrent_link(&self.lease.spec.cfg)? != self.lease.bittorrent_link
         {
-            return Err(conflict("gateway interface identity changed during setup"));
+            return Err(conflict(
+                "gateway interface identity or BitTorrent egress address changed during setup",
+            ));
         }
         command("nft", &["-f", "-"], Some(&self.lease.nft_program(previous)))?;
         let (_, snapshot) = self
@@ -927,18 +1086,18 @@ impl Gateway {
         self.lease.nft_snapshot = Some(snapshot);
         self.store.save(&self.lease)?;
         self.setup_alias()?;
-        if matches!(self.lease.spec.cfg, GatewayConfig::Client { .. }) {
+        if self.lease.policy_route().is_some() {
             if !state.black {
                 self.lease.route(true, true)?
             }
             if !state.rule {
                 self.lease.rule(true)?
             }
-            if !state.tun {
+            if !state.default_dev {
                 self.lease.route(true, false)?
             }
             let got = self.lease.inspect_routing()?;
-            if !got.black || !got.rule || !got.tun {
+            if !got.black || !got.rule || !got.default_dev {
                 return Err(bad("incomplete gateway route installation"));
             }
         }
@@ -1066,6 +1225,48 @@ impl Gateway {
         }
         Ok(())
     }
+
+    pub fn bittorrent_ifindex(&self) -> Option<u32> {
+        self.lease
+            .bittorrent_link
+            .filter(|_| self.active)
+            .map(|link| link.ifindex)
+    }
+
+    /// Linux removes interface routes on administrative DOWN and leaves them
+    /// absent on UP. Restore only our missing default on the same live device.
+    pub fn restore_bittorrent_route(&self) -> io::Result<()> {
+        if self.bittorrent_ifindex().is_none() {
+            return Ok(());
+        }
+        self.check_namespace()?;
+        if bittorrent_link(&self.lease.spec.cfg)? != self.lease.bittorrent_link {
+            return Err(conflict(
+                "BitTorrent egress interface or source address changed",
+            ));
+        }
+        let state = self.lease.inspect_routing()?;
+        if !state.black || !state.rule {
+            return Err(conflict(
+                "BitTorrent egress blackhole or policy rule changed",
+            ));
+        }
+        if state.default_dev {
+            return Ok(());
+        }
+        if current_index(&self.lease.spec.tun, true)? != self.lease.tun_index
+            || current_index(self.lease.spec.cfg.physical(), false)? != self.lease.physical_index
+        {
+            return Err(conflict(
+                "gateway interface identity changed during BitTorrent egress route recovery",
+            ));
+        }
+        if self.lease.nft_table()?.is_none() {
+            return Err(conflict("BitTorrent egress forwarding guards are missing"));
+        }
+        self.lease.route(true, false)
+    }
+
     pub fn close(&mut self) -> io::Result<()> {
         if !self.active {
             return Ok(());
@@ -1077,7 +1278,7 @@ impl Gateway {
         if routing.rule {
             self.lease.rule(false)?
         }
-        if routing.tun {
+        if routing.default_dev {
             self.lease.route(false, false)?
         }
         if routing.black {

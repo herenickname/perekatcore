@@ -146,6 +146,31 @@ fn blocked(e: &io::Error) -> bool {
     )
 }
 
+fn transient_accept(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::TimedOut
+    ) || matches!(
+        e.raw_os_error(),
+        Some(
+            libc::EPROTO
+                | libc::EHOSTUNREACH
+                | libc::ENETUNREACH
+                | libc::ENOPROTOOPT
+                | libc::EPERM
+        )
+    )
+}
+
+fn resource_exhausted(e: &io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM)
+    )
+}
+
 #[cfg(target_os = "linux")]
 fn enable_quickack(tcp: &TcpStream) {
     const TCP_QUICKACK: libc::c_int = 12;
@@ -251,6 +276,11 @@ pub(super) fn accept_loop(
                     }
                 }
                 Err(e) if blocked(&e) => break,
+                Err(e) if transient_accept(&e) => continue,
+                Err(e) if resource_exhausted(&e) => {
+                    let _ = unsafe { libc::poll(fds.as_mut_ptr(), 1, 20) };
+                    break;
+                }
                 Err(_) => return,
             }
         }
@@ -435,7 +465,11 @@ impl Worker {
                     s.set_nonblocking(true).map_err(|_| End::Io)?;
                     return Ok(s);
                 }
-                Err(e) if blocked(&e) => continue,
+                Err(e) if blocked(&e) || transient_accept(&e) => continue,
+                Err(e) if resource_exhausted(&e) => {
+                    self.delay(Duration::from_millis(20))?;
+                    continue;
+                }
                 Err(_) => return Err(End::Io),
             }
         }

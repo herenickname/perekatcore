@@ -152,6 +152,35 @@ pub(super) fn local_index(ip: IpAddr) -> io::Result<Option<u32>> {
     }
     Ok(owner)
 }
+
+pub(super) fn resolve_bound_index(ip: IpAddr, explicit_ifindex: Option<u32>) -> io::Result<u32> {
+    if let Some(index) = explicit_ifindex {
+        if index == 0 || index > i32::MAX as u32 {
+            return Err(invalid("interface index out of range"));
+        }
+        let mut name = [0 as libc::c_char; libc::IFNAMSIZ];
+        if unsafe { libc::if_indextoname(index, name.as_mut_ptr()) }.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        if !ip.is_unspecified() && !assigned(ip, Some(index))? {
+            return Err(io::ErrorKind::AddrNotAvailable.into());
+        }
+        Ok(index)
+    } else {
+        local_index(ip)?.ok_or_else(|| io::Error::from(io::ErrorKind::AddrNotAvailable))
+    }
+}
+
+pub(super) fn resolve_named_index(name: &str, required_ip: Option<IpAddr>) -> io::Result<u32> {
+    let valid = valid_name(name)?;
+    let index = name_to_index(&valid)?;
+    if let Some(ip) = required_ip {
+        if !ip.is_unspecified() && !assigned(ip, Some(index))? {
+            return Err(io::ErrorKind::AddrNotAvailable.into());
+        }
+    }
+    Ok(index)
+}
 fn with_address<T>(
     address: SocketAddr,
     implicit_scope: Option<u32>,
@@ -676,7 +705,36 @@ pub(super) fn create_tun(cfg: &TunConfig, requested: Option<bool>) -> io::Result
     })
 }
 
-pub(super) fn interface_ipv4(name: &str) -> io::Result<Option<(Ipv4Addr, u32)>> {
+pub(super) fn ifindex_link_up(target: u32) -> io::Result<bool> {
+    if target == 0 {
+        return Ok(false);
+    }
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    struct Guard(*mut libc::ifaddrs);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            unsafe { libc::freeifaddrs(self.0) };
+        }
+    }
+    let _guard = Guard(head);
+    let mut cur = head;
+    while !cur.is_null() {
+        let ifa = unsafe { &*cur };
+        cur = ifa.ifa_next;
+        if ifa.ifa_name.is_null() {
+            continue;
+        }
+        if unsafe { libc::if_nametoindex(ifa.ifa_name) } == target {
+            return Ok(super::flags_link_up(ifa.ifa_flags));
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn interface_ipv4_state(name: &str) -> io::Result<Option<super::InterfaceIpv4>> {
     let c_name = std::ffi::CString::new(name)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid interface name"))?;
     let ifindex = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
@@ -695,31 +753,46 @@ pub(super) fn interface_ipv4(name: &str) -> io::Result<Option<(Ipv4Addr, u32)>> 
     }
     let _guard = Guard(head);
     let mut fallback = None;
+    let mut link_up = false;
+    let mut saw_iface = false;
     let mut cur = head;
     while !cur.is_null() {
         let ifa = unsafe { &*cur };
         cur = ifa.ifa_next;
-        if ifa.ifa_name.is_null() || ifa.ifa_addr.is_null() {
+        if ifa.ifa_name.is_null() {
             continue;
         }
         let ifname = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) };
         if ifname.to_bytes() != name.as_bytes() {
             continue;
         }
-        if unsafe { (*ifa.ifa_addr).sa_family as i32 } != libc::AF_INET {
+        if !saw_iface {
+            link_up = super::flags_link_up(ifa.ifa_flags);
+            saw_iface = true;
+        }
+        if ifa.ifa_addr.is_null() || unsafe { (*ifa.ifa_addr).sa_family as i32 } != libc::AF_INET {
             continue;
         }
         let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
         let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
-        if ip.is_unspecified() || ip.is_multicast() {
+        if ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast() {
             continue;
         }
         if !ip.is_loopback() && !ip.is_link_local() {
-            return Ok(Some((ip, ifindex)));
+            return Ok(Some(super::InterfaceIpv4 {
+                ip,
+                ifindex,
+                link_up: super::flags_link_up(ifa.ifa_flags),
+            }));
         }
-        fallback.get_or_insert(ip);
+        fallback.get_or_insert((ip, super::flags_link_up(ifa.ifa_flags)));
     }
-    Ok(fallback.map(|ip| (ip, ifindex)))
+    let _ = link_up;
+    Ok(fallback.map(|(ip, up)| super::InterfaceIpv4 {
+        ip,
+        ifindex,
+        link_up: up,
+    }))
 }
 
 pub(super) fn link_monitor() -> io::Result<LinkMonitor> {

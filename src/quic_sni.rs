@@ -2,38 +2,7 @@
 use rustls::{
     crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256, quic::Version, server::Acceptor, Side,
 };
-use std::net::Ipv4Addr;
 
-#[derive(Clone, Copy, Hash, PartialEq, Eq)]
-pub struct Flow {
-    pub source: Ipv4Addr,
-    pub destination: Ipv4Addr,
-    ports: [u8; 4],
-}
-pub fn from_ipv4(frame: &[u8]) -> Option<(Flow, &[u8])> {
-    if frame.len() < 28 || frame[0] >> 4 != 4 || frame[9] != 17 {
-        return None;
-    }
-    let ip_len = usize::from(frame[0] & 15) * 4;
-    let end = usize::from(u16::from_be_bytes(frame[2..4].try_into().ok()?));
-    if ip_len < 20 || u16::from_be_bytes(frame[6..8].try_into().ok()?) & 0x3fff != 0 {
-        return None;
-    }
-    let udp = frame.get(ip_len..end)?;
-    if udp.len() < 8 {
-        return None;
-    }
-    let udp_len = usize::from(u16::from_be_bytes([udp[4], udp[5]]));
-    let data = udp.get(8..udp_len)?;
-    Some((
-        Flow {
-            source: Ipv4Addr::new(frame[12], frame[13], frame[14], frame[15]),
-            destination: Ipv4Addr::new(frame[16], frame[17], frame[18], frame[19]),
-            ports: udp[..4].try_into().ok()?,
-        },
-        data,
-    ))
-}
 #[derive(Debug, PartialEq, Eq)]
 pub enum Found {
     Ordinary,

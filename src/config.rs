@@ -333,6 +333,19 @@ impl Traffic {
     }
 }
 
+/// Outcome of evaluating an interface poll / netlink event for a `path.interface` path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RebindDecision {
+    MarkDown,
+    Rebind {
+        new_ip: Ipv4Addr,
+        new_ifindex: u32,
+        effective_up: bool,
+    },
+    RecoverUp,
+    Unchanged,
+}
+
 impl Config {
     pub fn load(path: &Path) -> io::Result<Self> {
         use std::io::Read;
@@ -474,6 +487,103 @@ impl Config {
             self.validate()?;
         }
         Ok(())
+    }
+
+    /// Validate a candidate IPv4 and `ifindex` before hot-rebinding `paths[idx]` at runtime.
+    pub fn valid_rebind_ipv4(&self, idx: usize, new_ip: Ipv4Addr, new_ifindex: u32) -> bool {
+        if idx >= self.paths.len()
+            || new_ifindex == 0
+            || new_ip.is_unspecified()
+            || new_ip.is_multicast()
+            || new_ip.is_broadcast()
+            || new_ip == self.tun.local
+            || new_ip == self.tun.peer
+        {
+            return false;
+        }
+        if self
+            .routing
+            .as_ref()
+            .and_then(|r| r.direct_gateway)
+            .is_some_and(|gw| gw == new_ip)
+        {
+            return false;
+        }
+        let p = &self.paths[idx];
+        let new_local = SocketAddr::new(std::net::IpAddr::V4(new_ip), p.local.port());
+        if p.peer.is_some_and(|remote| {
+            remote.ip() == std::net::IpAddr::V4(new_ip) || remote == new_local
+        }) {
+            return false;
+        }
+        if p.transport == Transport::Gre {
+            if !(1..224).contains(&new_ip.octets()[0]) || p.local.port() != 0 {
+                return false;
+            }
+            for (j, other) in self.paths.iter().enumerate() {
+                if j != idx
+                    && other.transport == Transport::Gre
+                    && other.local == new_local
+                    && (other.peer == p.peer || other.gre_autopeer || p.gre_autopeer)
+                    && (other.ifindex.is_none() || other.ifindex == Some(new_ifindex))
+                {
+                    return false;
+                }
+            }
+        } else if new_local.port() != 0 {
+            for (j, other) in self.paths.iter().enumerate() {
+                if j == idx {
+                    continue;
+                }
+                let same_iface = other.ifindex.is_none() || other.ifindex == Some(new_ifindex);
+                if same_iface
+                    && other.local == new_local
+                    && (other.transport == p.transport
+                        || (matches!(p.transport, Transport::Udp | Transport::Quic)
+                            && matches!(other.transport, Transport::Udp | Transport::Quic)
+                            && (p.transport == Transport::Quic
+                                || other.transport == Transport::Quic)))
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Pure state transition for `rebind_changed_interfaces` so link-down is never
+    /// cleared while physical carrier is absent or a DOWN event was just drained.
+    pub fn decide_rebind(
+        &self,
+        idx: usize,
+        current_ip: std::net::IpAddr,
+        current_ifindex: Option<u32>,
+        was_link_down: bool,
+        observed: Option<(Ipv4Addr, u32, bool)>,
+        saw_netlink_down: bool,
+    ) -> RebindDecision {
+        let Some((new_ip, new_ifindex, link_up)) = observed else {
+            return RebindDecision::MarkDown;
+        };
+        if !self.valid_rebind_ipv4(idx, new_ip, new_ifindex) {
+            return RebindDecision::MarkDown;
+        }
+        let effective_up = link_up && !saw_netlink_down;
+        if current_ip != std::net::IpAddr::V4(new_ip) || current_ifindex != Some(new_ifindex) {
+            return RebindDecision::Rebind {
+                new_ip,
+                new_ifindex,
+                effective_up,
+            };
+        }
+        if !effective_up {
+            return RebindDecision::MarkDown;
+        }
+        if was_link_down {
+            RebindDecision::RecoverUp
+        } else {
+            RebindDecision::Unchanged
+        }
     }
 
     pub fn embedded_tls(&self) -> Option<&perekat_peer_tls::EmbeddedIdentity> {
@@ -1173,5 +1283,92 @@ mod universal_defaults {
         cfg["paths"][0]["interface"] = serde_json::json!("bad/if");
         let invalid: super::Config = serde_json::from_value(cfg).unwrap();
         assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn rebind_decision_keeps_link_down_until_carrier_is_up_and_rejects_recursive_ips() {
+        use std::net::Ipv4Addr;
+        let raw = serde_json::json!({
+            "role": "client",
+            "private_key_file": "/etc/perekat/client.key",
+            "peer_public_key": "0000000000000000000000000000000000000000000000000000000000000001",
+            "tun": {"name": "pk0", "local": "10.77.0.1", "peer": "10.77.0.2"},
+            "paths": [
+                {
+                    "name": "wan0",
+                    "transport": "udp",
+                    "interface": "eth0",
+                    "local": "192.168.1.50:0",
+                    "ifindex": 3,
+                    "peer": "203.0.113.10:51820"
+                }
+            ]
+        });
+        let cfg: super::Config = serde_json::from_value(raw).unwrap();
+        let cur_ip: std::net::IpAddr = "192.168.1.50".parse().unwrap();
+
+        // Unchanged IP on a link whose carrier is still down MUST stay link_down.
+        assert_eq!(
+            cfg.decide_rebind(
+                0,
+                cur_ip,
+                Some(3),
+                true,
+                Some((Ipv4Addr::new(192, 168, 1, 50), 3, false)),
+                false,
+            ),
+            super::RebindDecision::MarkDown
+        );
+        // Same netlink batch saw a final DOWN even if getifaddrs raced with an UP.
+        assert_eq!(
+            cfg.decide_rebind(
+                0,
+                cur_ip,
+                Some(3),
+                true,
+                Some((Ipv4Addr::new(192, 168, 1, 50), 3, true)),
+                true,
+            ),
+            super::RebindDecision::MarkDown
+        );
+        // IP change while carrier is still down rebinds the socket with effective_up = false.
+        assert_eq!(
+            cfg.decide_rebind(
+                0,
+                cur_ip,
+                Some(3),
+                true,
+                Some((Ipv4Addr::new(169, 254, 10, 20), 3, false)),
+                false,
+            ),
+            super::RebindDecision::Rebind {
+                new_ip: Ipv4Addr::new(169, 254, 10, 20),
+                new_ifindex: 3,
+                effective_up: false,
+            }
+        );
+        // Once carrier is genuinely up and IP is unchanged, RecoverUp clears link_down.
+        assert_eq!(
+            cfg.decide_rebind(
+                0,
+                cur_ip,
+                Some(3),
+                true,
+                Some((Ipv4Addr::new(192, 168, 1, 50), 3, true)),
+                false,
+            ),
+            super::RebindDecision::RecoverUp
+        );
+        // Recursive TUN / peer IPs from a rogue DHCP server must be rejected.
+        for bad in [
+            Ipv4Addr::new(10, 77, 0, 1),
+            Ipv4Addr::new(10, 77, 0, 2),
+            Ipv4Addr::new(203, 0, 113, 10),
+        ] {
+            assert_eq!(
+                cfg.decide_rebind(0, cur_ip, Some(3), false, Some((bad, 3, true)), false),
+                super::RebindDecision::MarkDown
+            );
+        }
     }
 }

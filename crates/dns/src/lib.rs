@@ -236,8 +236,15 @@ impl State {
         if cap == 0 {
             return;
         }
-        let Some(wire_ttl) = wire::cacheable_ttl(reply) else {
-            return;
+        let wire_ttl = match wire::cache_action(reply) {
+            wire::CacheAction::KeepStale => return,
+            wire::CacheAction::Evict => {
+                if let Ok(mut guard) = self.cache.write() {
+                    guard.remove(&key);
+                }
+                return;
+            }
+            wire::CacheAction::Store(ttl) => ttl,
         };
         let ttl = u64::from(wire_ttl).min(cap);
         if ttl == 0 {
@@ -684,21 +691,57 @@ fn dispatch(
                 }
                 Ok(_) => {}
                 Err(e)
-                    if e.kind() == io::ErrorKind::WouldBlock
-                        || e.kind() == io::ErrorKind::Interrupted => {}
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::Interrupted
+                            | io::ErrorKind::ConnectionReset
+                    ) => {}
+                Err(e)
+                    if matches!(
+                        e.raw_os_error(),
+                        Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM)
+                    ) =>
+                {
+                    thread::sleep(Duration::from_millis(10));
+                }
                 Err(e) => return Err(e),
             }
         }
         if fds[1].revents & libc::POLLIN != 0 {
             match tcp.accept() {
                 Ok((sock, addr)) if s.allowed(addr.ip()) => {
-                    sock.set_nonblocking(true)?;
-                    enqueue(&s, &tx, Client::Tcp(sock, addr));
+                    if sock.set_nonblocking(true).is_ok() {
+                        enqueue(&s, &tx, Client::Tcp(sock, addr));
+                    }
                 }
                 Ok(_) => {}
                 Err(e)
-                    if e.kind() == io::ErrorKind::WouldBlock
-                        || e.kind() == io::ErrorKind::Interrupted => {}
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::Interrupted
+                            | io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::TimedOut
+                    ) || matches!(
+                        e.raw_os_error(),
+                        Some(
+                            libc::EPROTO
+                                | libc::EHOSTUNREACH
+                                | libc::ENETUNREACH
+                                | libc::ENOPROTOOPT
+                                | libc::EPERM
+                        )
+                    ) => {}
+                Err(e)
+                    if matches!(
+                        e.raw_os_error(),
+                        Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM)
+                    ) =>
+                {
+                    thread::sleep(Duration::from_millis(10));
+                }
                 Err(e) => return Err(e),
             }
         }

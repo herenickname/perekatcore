@@ -8,7 +8,16 @@ use rustls::{
     ClientConfig, RootCertStore,
 };
 use serde::{Deserialize, Serialize};
-use std::{io, path::PathBuf, sync::Arc, thread, time::Instant};
+use std::{
+    io,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    thread,
+    time::Instant,
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,9 +34,20 @@ pub(super) struct Client {
     host: DnsName<'static>,
     tls: tokio_rustls::TlsConnector,
     handle: tokio::runtime::Handle,
-    h2: tokio::sync::Mutex<Option<conn::http2::SendRequest<Full<Bytes>>>>,
+    next_gen: AtomicU64,
+    h2: tokio::sync::Mutex<Option<(u64, conn::http2::SendRequest<Full<Bytes>>)>>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     driver: Option<thread::JoinHandle<()>>,
+}
+
+fn clear_if_matching_gen<T>(slot: &mut Option<(u64, T)>, target_gen: Option<u64>) -> bool {
+    if let Some(expected) = target_gen {
+        if slot.as_ref().is_some_and(|(current, _)| *current == expected) {
+            *slot = None;
+            return true;
+        }
+    }
+    false
 }
 impl Drop for Client {
     fn drop(&mut self) {
@@ -91,6 +111,7 @@ impl Client {
             host,
             tls: Arc::new(tls).into(),
             handle,
+            next_gen: AtomicU64::new(0),
             h2: tokio::sync::Mutex::new(None),
             stop: Some(stop_tx),
             driver: Some(driver),
@@ -127,32 +148,36 @@ impl Client {
         state: &State,
         end: Instant,
         use_cached_h2: bool,
+        used_gen: &mut Option<u64>,
     ) -> io::Result<Vec<u8>> {
         let port = state.config.upstream.port();
         let response = if use_cached_h2 {
             let cached = {
                 let mut guard = self.h2.lock().await;
-                if guard.as_ref().is_some_and(|s| s.is_ready()) {
+                if guard.as_ref().is_some_and(|(_, s)| s.is_ready()) {
                     guard.clone()
                 } else {
                     *guard = None;
                     None
                 }
             };
-            if let Some(mut sender) = cached {
+            if let Some((gen_id, mut sender)) = cached {
+                *used_gen = Some(gen_id);
                 let request = self.build_request(req, port, true)?;
                 match sender.send_request(request).await {
                     Ok(resp) => resp,
                     Err(_) => {
-                        *self.h2.lock().await = None;
-                        self.connect_and_send(req, state, end).await?
+                        let mut guard = self.h2.lock().await;
+                        clear_if_matching_gen(&mut guard, Some(gen_id));
+                        drop(guard);
+                        self.connect_and_send(req, state, end, used_gen).await?
                     }
                 }
             } else {
-                self.connect_and_send(req, state, end).await?
+                self.connect_and_send(req, state, end, used_gen).await?
             }
         } else {
-            self.connect_and_send(req, state, end).await?
+            self.connect_and_send(req, state, end, used_gen).await?
         };
         if !response.status().is_success()
             || !response
@@ -181,6 +206,7 @@ impl Client {
         req: &[u8],
         state: &State,
         end: Instant,
+        used_gen: &mut Option<u64>,
     ) -> io::Result<hyper::Response<hyper::body::Incoming>> {
         let socket = connect_upstream(state, end)?;
         let stream = self
@@ -198,9 +224,12 @@ impl Client {
                 .await
                 .map_err(io::Error::other)?;
             tokio::spawn(connection);
-            *self.h2.lock().await = Some(sender.clone());
+            let gen_id = self.next_gen.fetch_add(1, Ordering::Relaxed) + 1;
+            *used_gen = Some(gen_id);
+            *self.h2.lock().await = Some((gen_id, sender.clone()));
             sender.send_request(request).await.map_err(io::Error::other)
         } else {
+            *used_gen = None;
             let (mut sender, connection) =
                 conn::http1::handshake(io).await.map_err(io::Error::other)?;
             tokio::spawn(connection);
@@ -217,18 +246,36 @@ impl Client {
         end: Instant,
     ) -> io::Result<Vec<u8>> {
         self.handle.block_on(async {
+            let mut used_gen = None;
             match tokio::time::timeout_at(
                 end.into(),
-                self.send_once(req, id, question, state, end, true),
+                self.send_once(req, id, question, state, end, true, &mut used_gen),
             )
             .await
             {
                 Ok(res) => res,
                 Err(_) => {
-                    *self.h2.lock().await = None;
+                    let mut guard = self.h2.lock().await;
+                    clear_if_matching_gen(&mut guard, used_gen);
                     Err(io::Error::new(io::ErrorKind::TimedOut, "DoH deadline"))
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clear_if_matching_gen;
+
+    #[test]
+    fn late_timeout_only_evicts_the_matching_h2_generation() {
+        let mut slot = Some((2u64, "fresh_h2_sender"));
+        assert!(!clear_if_matching_gen(&mut slot, Some(1)));
+        assert_eq!(slot, Some((2, "fresh_h2_sender")));
+        assert!(!clear_if_matching_gen(&mut slot, None));
+        assert_eq!(slot, Some((2, "fresh_h2_sender")));
+        assert!(clear_if_matching_gen(&mut slot, Some(2)));
+        assert!(slot.is_none());
     }
 }

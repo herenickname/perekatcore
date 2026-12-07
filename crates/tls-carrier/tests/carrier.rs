@@ -722,3 +722,31 @@ fn firefox_fingerprint_emits_authentic_wire_client_hello() {
     assert_eq!(rsl, Some(0x4001));
     assert_eq!(ech_len, Some(1 + 2 + 2 + 1 + 2 + 32 + 2 + 239));
 }
+
+#[test]
+fn pooled_server_accept_loop_survives_aborted_scanner_connections() {
+    let p = Pki::new();
+    let (srv, srv_ring) = Carrier::start_with_identity(p.server(0), 2, None).unwrap();
+    let addr = srv.local_addr();
+
+    // Blast immediate RST connections against the pooled listener.
+    for _ in 0..12 {
+        if let Ok(sock) = TcpStream::connect(addr) {
+            let s = socket2::SockRef::from(&sock);
+            let _ = s.set_linger(Some(Duration::ZERO));
+            drop(sock);
+        }
+    }
+    thread::sleep(Duration::from_millis(30));
+
+    let (cli, _cli_ring) = Carrier::start_with_identity(p.client(addr), 2, None).unwrap();
+    wait(|| cli.link_state().0 && srv.link_state().0);
+    let gen = cli.link_state().1;
+    cli.send_ring(gen, Some(1), b"still-alive").unwrap();
+    let mut rx = Vec::new();
+    wait(|| {
+        srv_ring.pop_batch(&mut rx, 8);
+        !rx.is_empty()
+    });
+    assert_eq!(rx[0].data, b"still-alive");
+}

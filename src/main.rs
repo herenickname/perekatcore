@@ -2,6 +2,8 @@
 mod arq;
 mod binding;
 #[cfg(any(test, target_os = "linux"))]
+mod bittorrent;
+#[cfg(any(test, target_os = "linux"))]
 mod compact;
 mod config;
 #[cfg(any(target_os = "linux", test))]

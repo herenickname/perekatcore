@@ -506,17 +506,84 @@ pub fn local_ifindex(ip: IpAddr) -> io::Result<Option<u32>> {
     }
 }
 
-/// Resolve the active IPv4 address and interface index assigned to `name`.
-pub fn interface_ipv4(name: &str) -> io::Result<Option<(Ipv4Addr, u32)>> {
+/// Verify `ip` against an explicit `ifindex` when provided (allowing duplicate
+/// addresses on other interfaces), or resolve the unique owning interface.
+pub fn resolve_bound_ifindex(ip: IpAddr, explicit_ifindex: Option<u32>) -> io::Result<u32> {
     #[cfg(target_os = "linux")]
     {
-        linux::interface_ipv4(name)
+        linux::resolve_bound_index(ip, explicit_ifindex)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (ip, explicit_ifindex);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Resolve a named interface to its current index and optionally verify that
+/// `required_ip` is assigned to that specific interface.
+pub fn resolve_named_ifindex(name: &str, required_ip: Option<IpAddr>) -> io::Result<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::resolve_named_index(name, required_ip)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (name, required_ip);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Active IPv4 address, kernel interface index, and operational carrier state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InterfaceIpv4 {
+    pub ip: Ipv4Addr,
+    pub ifindex: u32,
+    pub link_up: bool,
+}
+
+#[cfg(target_os = "linux")]
+const LINUX_IFF_LOWER_UP: u32 = libc::IFF_LOWER_UP as u32;
+#[cfg(not(target_os = "linux"))]
+const LINUX_IFF_LOWER_UP: u32 = 0x1_0000;
+
+/// Check whether Linux `ifaddrs.ifa_flags` / `ifinfomsg.ifi_flags` report an
+/// administratively UP interface with active carrier and operational state.
+pub const fn flags_link_up(ifa_flags: u32) -> bool {
+    const REQUIRED: u32 =
+        (libc::IFF_UP as u32) | (libc::IFF_RUNNING as u32) | LINUX_IFF_LOWER_UP;
+    (ifa_flags & REQUIRED) == REQUIRED
+}
+
+/// Query whether interface `ifindex` currently has administrative UP + carrier.
+pub fn ifindex_link_up(ifindex: u32) -> io::Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::ifindex_link_up(ifindex)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = ifindex;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Resolve the active IPv4 address, interface index, and operational link state of `name`.
+pub fn interface_ipv4_state(name: &str) -> io::Result<Option<InterfaceIpv4>> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::interface_ipv4_state(name)
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = name;
         Err(io::ErrorKind::Unsupported.into())
     }
+}
+
+/// Resolve the active IPv4 address and interface index assigned to `name`.
+pub fn interface_ipv4(name: &str) -> io::Result<Option<(Ipv4Addr, u32)>> {
+    Ok(interface_ipv4_state(name)?.map(|found| (found.ip, found.ifindex)))
 }
 
 /// Netlink event observed by [`LinkMonitor`].
@@ -715,5 +782,19 @@ mod record_tests {
         assert_eq!(read_ipv4(&reader, &mut out, u16::MAX).unwrap_err().kind(),
             io::ErrorKind::InvalidData);
         Ok(())
+    }
+
+    #[test]
+    fn flags_link_up_requires_admin_up_running_and_lower_up() {
+        let up = libc::IFF_UP as u32;
+        let running = libc::IFF_RUNNING as u32;
+        let lower_up = LINUX_IFF_LOWER_UP;
+        assert!(!flags_link_up(0));
+        assert!(!flags_link_up(up));
+        assert!(!flags_link_up(up | running));
+        assert!(!flags_link_up(up | lower_up));
+        assert!(!flags_link_up(running | lower_up));
+        assert!(flags_link_up(up | running | lower_up));
+        assert!(flags_link_up(up | running | lower_up | (libc::IFF_POINTOPOINT as u32)));
     }
 }

@@ -157,6 +157,7 @@ fn run_nft(script: &str) -> std::io::Result<()> {
 pub struct SplitTcpNft {
     script_create: Option<String>,
     policy_table: Option<String>,
+    listen_port: u16,
     enabled: bool,
     installed: bool,
     down_since: Option<Instant>,
@@ -177,9 +178,33 @@ impl SplitTcpNft {
         Self {
             script_create,
             policy_table,
+            listen_port,
             enabled: active,
             installed: false,
             down_since: None,
+        }
+    }
+
+    pub fn refresh_config(&mut self, cfg: &Config) {
+        if !self.enabled || self.policy_table.is_some() {
+            return;
+        }
+        let next = build_nft_script(cfg, self.listen_port, false);
+        if next == self.script_create {
+            return;
+        }
+        self.script_create = next;
+        if self.installed {
+            if let Some(base) = &self.script_create {
+                let script = if table_exists() {
+                    format!("delete table ip {TABLE_NAME}\n{base}")
+                } else {
+                    base.clone()
+                };
+                if let Err(e) = run_nft(&script) {
+                    eprintln!("perekat split-tcp nft refresh warning: {e}");
+                }
+            }
         }
     }
 

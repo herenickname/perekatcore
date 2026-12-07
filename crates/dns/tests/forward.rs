@@ -365,3 +365,102 @@ fn cache_serves_stale_when_upstream_refresh_fails() {
     assert_eq!(stale_ttl, 15);
     f.close().unwrap();
 }
+
+#[test]
+fn nxdomain_zero_ttl_and_empty_nodata_evict_stale_cache_while_servfail_keeps_it() {
+    for mode in ["nxdomain", "zero_ttl", "empty_nodata", "servfail"] {
+        let (up, _) = fake();
+        let mut cfg = config(up.local_addr().unwrap());
+        cfg.cache_ttl_secs = 1;
+        cfg.timeout_ms = 120;
+        let mut f = DnsForwarder::start(&cfg).unwrap();
+        let c = udp_client(&f);
+        let mut b = [0; 2048];
+
+        // 1. Seed a positive cached reply.
+        c.send(&question(0x1001, None)).unwrap();
+        let (n, src) = up.recv_from(&mut b).unwrap();
+        up.send_to(&reply(&b[..n], false, 8, b'V'), src).unwrap();
+        assert_eq!(recv(&c)[3] & 15, 0);
+
+        // 2. Expire positive TTL, then return the tested upstream reply.
+        thread::sleep(Duration::from_millis(1100));
+        c.send(&question(0x1002, None)).unwrap();
+        let (n, src) = up.recv_from(&mut b).unwrap();
+        let mut second = match mode {
+            "nxdomain" => {
+                let mut r = b[..QUESTION_END].to_vec();
+                r[2] = 0x81;
+                r[3] = 0x83; // NXDOMAIN
+                r[11] = 0;
+                r
+            }
+            "zero_ttl" => {
+                let mut r = reply(&b[..n], false, 8, b'Z');
+                r[QUESTION_END + 6..QUESTION_END + 10].copy_from_slice(&0u32.to_be_bytes());
+                r
+            }
+            "empty_nodata" => {
+                let mut r = b[..QUESTION_END].to_vec();
+                r[2] = 0x81;
+                r[3] = 0x80; // NOERROR with 0 RRs
+                r[11] = 0;
+                r
+            }
+            "servfail" => {
+                let mut r = b[..QUESTION_END].to_vec();
+                r[2] = 0x81;
+                r[3] = 0x82; // SERVFAIL
+                r[11] = 0;
+                r
+            }
+            _ => unreachable!(),
+        };
+        let expected_second_rcode = second[3] & 15;
+        up.send_to(&std::mem::take(&mut second), src).unwrap();
+        assert_eq!(recv(&c)[3] & 15, expected_second_rcode);
+
+        // 3. Upstream now goes silent (timeout). Authoritative negative/zero-TTL must NOT
+        // revive the old cached record, whereas transient SERVFAIL keeps stale fallback.
+        c.send(&question(0x1003, None)).unwrap();
+        let r3 = recv(&c);
+        if mode == "servfail" {
+            assert_eq!(r3[3] & 15, 0, "transient SERVFAIL must preserve stale cache");
+            assert_eq!(r3[7], 1);
+        } else {
+            assert_eq!(
+                r3[3] & 15,
+                2,
+                "mode {mode} must evict stale record instead of reviving it on later outage"
+            );
+            assert_eq!(r3[7], 0);
+        }
+        f.close().unwrap();
+    }
+}
+
+#[test]
+fn reset_tcp_client_does_not_terminate_dns_listener() {
+    let (up, _) = fake();
+    let mut f = DnsForwarder::start(&config(up.local_addr().unwrap())).unwrap();
+
+    // Force immediate RST bursts on the TCP DNS port.
+    for _ in 0..8 {
+        if let Ok(sock) = TcpStream::connect(f.local_addr()) {
+            let s = socket2::SockRef::from(&sock);
+            let _ = s.set_linger(Some(Duration::ZERO));
+            drop(sock);
+        }
+    }
+    thread::sleep(Duration::from_millis(30));
+
+    let c = udp_client(&f);
+    c.send(&question(0x7777, None)).unwrap();
+    let mut b = [0; 2048];
+    let (n, src) = up.recv_from(&mut b).unwrap();
+    up.send_to(&reply(&b[..n], false, 6, b'K'), src).unwrap();
+    let r = recv(&c);
+    assert_eq!(&r[..2], &[0x77, 0x77]);
+    assert_eq!(r[3] & 15, 0);
+    f.close().unwrap();
+}

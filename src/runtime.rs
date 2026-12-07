@@ -1,5 +1,6 @@
+use crate::bittorrent::egress::Worker as BitTorrentWorker;
 use crate::binding::Binding;
-use crate::config::{Config, NetworkPath, Role, Transport};
+use crate::config::{Config, NetworkPath, RebindDecision, Role, Transport};
 use crate::edge6;
 use crate::fec::{self, Scope};
 use crate::fec_budget::{self, Budget};
@@ -9,9 +10,9 @@ use crate::{arq, compact};
 use crate::{packet, Result};
 use perekat_linux_io::GreSocket;
 use perekat_linux_io::{
-    interface_ipv4, local_ifindex, wait_readable, BatchPacketError, BoundUdp, LinkEvent,
-    LinkMonitor, RingEndpoint, RingFrame, SocketBuffers, Tun, TunConfig, UdpBatch, UdpConfig,
-    MAX_POLL_FDS, UDP_BATCH_SIZE,
+    ifindex_link_up, interface_ipv4_state, local_ifindex, wait_readable, BatchPacketError,
+    BoundUdp, LinkEvent, LinkMonitor, RingEndpoint, RingFrame, SocketBuffers, Tun, TunConfig,
+    UdpBatch, UdpConfig, MAX_POLL_FDS, UDP_BATCH_SIZE,
 };
 use perekat_path_policy::{
     Config as PolicyConfig, Delivery, PathId, PathKey, Policy, Route, TrafficClass,
@@ -494,6 +495,7 @@ struct Engine {
     gro: Option<InboundGro>,
     cfg: Config,
     split_tcp: Option<SplitTcpRuntime>,
+    bittorrent: Option<BitTorrentWorker>,
     // Drop forwarding state while the owned TUN still exists.
     routing: Option<Arc<crate::routing::Policy>>,
     gateway: Option<perekat_gateway::Gateway>,
@@ -642,7 +644,7 @@ fn open_path_socket(
         recv_buffer: buffers.recv_buffer,
         send_buffer: buffers.send_buffer,
         ifindex: physical_ifindex,
-        link_down: false,
+        link_down: physical_ifindex.is_some_and(|idx| !ifindex_link_up(idx).unwrap_or(true)),
         receipts: Receipts::default(),
         health_peer: None,
         health_sends: Default::default(),
@@ -717,6 +719,7 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
             )
         })
         .transpose()?;
+    let bittorrent = BitTorrentWorker::start(&cfg, None)?;
     let now = Instant::now();
     let fec = cfg.traffic.fec_enabled().then(|| {
         let max_plain = cfg.max_record_plain();
@@ -768,6 +771,7 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
         cfg,
         routing,
         split_tcp,
+        bittorrent,
         gateway,
         tun,
         links,
@@ -1412,7 +1416,7 @@ impl Engine {
         let periodic = now >= self.next_probe;
         if now >= self.next_addr_check {
             self.next_addr_check = now + Duration::from_secs(5);
-            let _ = self.rebind_changed_interfaces(now)?;
+            let _ = self.rebind_changed_interfaces(now, 0)?;
         }
         if periodic {
             self.sync_gre_peers(now)?;
@@ -1555,6 +1559,12 @@ impl Engine {
         self.sync_split_tcp(now);
         if now >= self.next_stats {
             self.next_stats = now + Duration::from_millis(500);
+            if self.bittorrent.as_ref().is_some_and(BitTorrentWorker::finished) {
+                match BitTorrentWorker::start(&self.cfg, self.bittorrent.as_ref()) {
+                    Ok(worker) => self.bittorrent = worker,
+                    Err(err) => eprintln!("retrying BitTorrent egress: {err}"),
+                }
+            }
             self.write_stats(now, true)?;
         }
         Ok(())
@@ -1572,6 +1582,7 @@ impl Engine {
             state: 0,
             payload_mtu: 0,
             srtt_us: 25_000,
+            latency_cost_us: 25_000,
             tx_depth: 0,
             is_stream: false,
         }; perekat_path_policy::MAX_PATHS];
@@ -1604,6 +1615,9 @@ impl Engine {
                 state,
                 payload_mtu,
                 srtt_us,
+                latency_cost_us: key
+                    .and_then(|k| self.policy.path_cost_us(k, now))
+                    .map_or(srtt_us, |us| us.min(u64::from(u32::MAX)) as u32),
                 tx_depth: self.sockets[id].tx_depth() as u32,
                 is_stream: self.cfg.paths[id].transport == Transport::Tls,
             };
@@ -1611,6 +1625,7 @@ impl Engine {
         if let Some(st) = self.split_tcp.as_mut() {
             for (id, snap) in snaps[..count].iter().enumerate() {
                 st.shared_paths.update(id, *snap);
+                st.shared_paths.set_local_ip(id, self.cfg.paths[id].local.ip());
             }
             st.shared_paths.set_summary(primary_id);
             st.nft.sync(any_healthy, now);
@@ -4069,70 +4084,102 @@ impl Engine {
         }
         Ok(())
     }
-    fn rebind_changed_interfaces(&mut self, now: Instant) -> Result<bool> {
+    fn rebind_changed_interfaces(&mut self, now: Instant, netlink_down_mask: u8) -> Result<bool> {
         let mut rebound = false;
         for i in 0..self.cfg.paths.len() {
             let Some(iface) = self.cfg.paths[i].interface.clone() else {
                 continue;
             };
-            let found = match interface_ipv4(&iface) {
-                Ok(v) => v,
+            let found = match interface_ipv4_state(&iface) {
+                Ok(v) => v.map(|s| (s.ip, s.ifindex, s.link_up)),
                 Err(_) => continue,
             };
-            match found {
-                None => {
+            let old_ip = self.cfg.paths[i].local.ip();
+            let old_ifindex = self.sockets[i].ifindex;
+            let saw_down = (netlink_down_mask & (1u8 << i)) != 0;
+            match self.cfg.decide_rebind(
+                i,
+                old_ip,
+                old_ifindex,
+                self.sockets[i].link_down,
+                found,
+                saw_down,
+            ) {
+                RebindDecision::MarkDown => {
                     if !self.sockets[i].link_down {
                         self.sockets[i].link_down = true;
                         let key = self.policy.key(i as PathId).unwrap();
                         self.policy.hard_down(key)?;
                     }
                 }
-                Some((new_ip, new_ifindex)) => {
-                    let old_ip = self.cfg.paths[i].local.ip();
-                    let old_ifindex = self.sockets[i].ifindex;
-                    if old_ip != std::net::IpAddr::V4(new_ip) || old_ifindex != Some(new_ifindex) {
-                        let key = self.policy.key(i as PathId).unwrap();
-                        self.policy.hard_down(key)?;
-                        self.cfg.paths[i].local.set_ip(new_ip.into());
-                        self.cfg.paths[i].ifindex = Some(new_ifindex);
-                        match open_path_socket(&self.cfg, &self.cfg.paths[i], &self.identity, None)
-                        {
-                            Ok(fresh) => {
-                                eprintln!(
-                                    "perekat: rebound path {} ({}) {} -> {}",
-                                    self.cfg.paths[i].name, iface, old_ip, new_ip
-                                );
-                                self.sockets[i] = fresh;
+                RebindDecision::Rebind {
+                    new_ip,
+                    new_ifindex,
+                    effective_up,
+                } => {
+                    let key = self.policy.key(i as PathId).unwrap();
+                    let key = self.policy.hard_down(key)?;
+                    self.cfg.paths[i].local.set_ip(new_ip.into());
+                    self.cfg.paths[i].ifindex = Some(new_ifindex);
+                    match open_path_socket(&self.cfg, &self.cfg.paths[i], &self.identity, None) {
+                        Ok(mut fresh) => {
+                            eprintln!(
+                                "perekat: rebound path {} ({}) {} -> {} (link_up={})",
+                                self.cfg.paths[i].name, iface, old_ip, new_ip, effective_up
+                            );
+                            fresh.link_down = !effective_up;
+                            self.sockets[i] = fresh;
+                            if let Some(f) = &mut self.fec {
+                                f.tx.forget(i as PathId);
+                                f.rx.forget(i as PathId);
+                            }
+                            if let Some(a) = &mut self.arq {
+                                a.tx.forget(i as PathId);
+                                a.rx.forget(i as PathId);
+                                if let Some(h) = &mut a.hybrid {
+                                    h.tx.forget(i as PathId);
+                                    h.rx.forget(i as PathId);
+                                }
+                            }
+                            if effective_up {
                                 self.policy.reset_path(
                                     key,
                                     self.cfg.paths[i].policy_ceiling(self.cfg.overhead()),
                                 )?;
                                 self.next_probe = now;
-                                rebound = true;
                             }
-                            Err(err) => {
-                                eprintln!(
-                                    "perekat: rebind path {} ({}) to {} deferred: {}",
-                                    self.cfg.paths[i].name, iface, new_ip, err
-                                );
-                                self.cfg.paths[i].local.set_ip(old_ip);
-                                self.cfg.paths[i].ifindex = old_ifindex;
-                                self.sockets[i].link_down = true;
-                            }
+                            rebound = true;
                         }
-                    } else if self.sockets[i].link_down {
-                        self.sockets[i].link_down = false;
-                        let key = self.policy.key(i as PathId).unwrap();
-                        self.policy.reset_path(
-                            key,
-                            self.cfg.paths[i].policy_ceiling(self.cfg.overhead()),
-                        )?;
-                        self.next_probe = now;
+                        Err(err) => {
+                            eprintln!(
+                                "perekat: rebind path {} ({}) to {} deferred: {}",
+                                self.cfg.paths[i].name, iface, new_ip, err
+                            );
+                            self.cfg.paths[i].local.set_ip(old_ip);
+                            self.cfg.paths[i].ifindex = old_ifindex;
+                            self.sockets[i].link_down = true;
+                        }
                     }
                 }
+                RebindDecision::RecoverUp => {
+                    self.sockets[i].link_down = false;
+                    let key = self.policy.key(i as PathId).unwrap();
+                    self.policy.reset_path(
+                        key,
+                        self.cfg.paths[i].policy_ceiling(self.cfg.overhead()),
+                    )?;
+                    self.next_probe = now;
+                }
+                RebindDecision::Unchanged => {}
             }
         }
         if rebound {
+            if let Some(st) = self.split_tcp.as_mut() {
+                for (id, p) in self.cfg.paths.iter().enumerate() {
+                    st.shared_paths.set_local_ip(id, p.local.ip());
+                }
+                st.nft.refresh_config(&self.cfg);
+            }
             self.refresh_mtu(now)?;
         }
         Ok(rebound)
@@ -4142,9 +4189,14 @@ impl Engine {
         let mut changed = [None; 8];
         let mut saw_down = [false; 8];
         let mut addr_changed = false;
+        let bittorrent_index = self.gateway.as_ref().and_then(|gw| gw.bittorrent_ifindex());
+        let mut bittorrent_link_changed = false;
         let sockets = &self.sockets;
         let event = self.links.drain_events(|ev| match ev {
             LinkEvent::Link { ifindex, up } => {
+                if Some(ifindex) == bittorrent_index {
+                    bittorrent_link_changed |= up;
+                }
                 for (i, s) in sockets.iter().enumerate() {
                     if s.ifindex == Some(ifindex) {
                         saw_down[i] |= !up;
@@ -4155,7 +4207,8 @@ impl Engine {
                     }
                 }
             }
-            LinkEvent::AddrChange { .. } => {
+            LinkEvent::AddrChange { ifindex } => {
+                bittorrent_link_changed |= Some(ifindex) == bittorrent_index;
                 addr_changed = true;
             }
         });
@@ -4164,15 +4217,29 @@ impl Engine {
                 return Err(e.into());
             }
             addr_changed = true;
+            bittorrent_link_changed = bittorrent_index.is_some();
             for i in 0..self.sockets.len() {
                 let key = self.policy.key(i as PathId).unwrap();
                 self.policy.hard_down(key)?;
-                self.sockets[i].link_down = false;
+                self.sockets[i].link_down = self.sockets[i]
+                    .ifindex
+                    .is_some_and(|idx| !ifindex_link_up(idx).unwrap_or(true));
             }
             self.next_probe = now;
         }
+        if bittorrent_link_changed {
+            if let Some(gw) = &self.gateway {
+                if let Err(err) = gw.restore_bittorrent_route() {
+                    eprintln!("BitTorrent route recovery: {err}");
+                }
+            }
+        }
+        let mut netlink_down_mask = 0u8;
         for (i, up) in changed.into_iter().take(self.sockets.len()).enumerate() {
             let Some(up) = up else { continue };
+            if !up {
+                netlink_down_mask |= 1u8 << i;
+            }
             // Preserve a DOWN even when an UP for the same numeric link is
             // in this netlink read. The old proof cannot survive that interval.
             if saw_down[i] && !self.sockets[i].link_down {
@@ -4201,7 +4268,7 @@ impl Engine {
             }
         }
         let rebound = if addr_changed {
-            self.rebind_changed_interfaces(now)?
+            self.rebind_changed_interfaces(now, netlink_down_mask)?
         } else {
             false
         };
@@ -4275,7 +4342,7 @@ impl Engine {
         let tun_gso=self.tun.gso_stats().map(|s|serde_json::json!({"read_calls":s.read_calls,"ignored_ipv6":s.ignored_ipv6,"records":s.records,"aggregates":s.aggregates,"segments":s.segments,"ordinary":s.ordinary,"partial_completed":s.partial_completed,"partial_noncanonical":s.partial_noncanonical,"transport_checksums":s.partial_completed+s.segments,"ipv4_checksums":s.segments,"rejected":s.rejected}));
         let tcp_affinities = self.cfg.traffic.flow_affinity_receipts
             .then(|| self.flow_affinity.receipts(now).collect::<Vec<_>>());
-        let value = serde_json::json!({"dns_listen":self.cfg.dns.as_ref().map(|d|d.listen),"socks_direct":self.cfg.socks.as_ref().and_then(|s|s.direct),"socks_tunnel":self.cfg.socks.as_ref().and_then(|s|s.tunnel),"policy_table":self.routing.as_ref().map(|_|perekat_gateway::policy_table(&self.cfg.tun.name)),"tcp_affinities":tcp_affinities,"split_tcp":self.split_tcp.as_ref().map(|s|&s.stats_cached),"pressure_copy":self.pressure.stats,"migration":self.migration.as_ref().map(|m|&m.stats),"arq":arq,"tun_gso":tun_gso,"tun_gro":self.gro.as_ref().map(|g|&g.stats),"running":running,"authenticated":self.session.is_some(),"generation":self.generation,"tun_mtu":self.tun.mtu(),
+        let value = serde_json::json!({"dns_listen":self.cfg.dns.as_ref().map(|d|d.listen),"socks_direct":self.cfg.socks.as_ref().and_then(|s|s.direct),"socks_tunnel":self.cfg.socks.as_ref().and_then(|s|s.tunnel),"policy_table":self.routing.as_ref().map(|_|perekat_gateway::policy_table(&self.cfg.tun.name)),"tcp_affinities":tcp_affinities,"bittorrent":self.bittorrent.as_ref().map(BitTorrentWorker::stats),"split_tcp":self.split_tcp.as_ref().map(|s|&s.stats_cached),"pressure_copy":self.pressure.stats,"migration":self.migration.as_ref().map(|m|&m.stats),"arq":arq,"tun_gso":tun_gso,"tun_gro":self.gro.as_ref().map(|g|&g.stats),"running":running,"authenticated":self.session.is_some(),"generation":self.generation,"tun_mtu":self.tun.mtu(),
             "bulk_path":bulk,"realtime_path":realtime,"fast_switches":self.policy.fast_switches(),"shared_fast_path":self.shared_path,"fec":self.fec.as_ref().map(|f|&f.stats),"paths":paths,"counters":self.counters});
         write_atomic(self.cfg.stats_file.as_ref().unwrap(), &value)
     }
@@ -4581,6 +4648,9 @@ pub fn run(mut cfg: Config, identity: Identity) -> Result<()> {
     if let Some(forwarder) = dns.as_mut() {
         forwarder.close()?;
     }
+    // Stop egress sockets and NFQUEUE verdicts while the policy guards exist.
+    drop(e.split_tcp.take());
+    drop(e.bittorrent.take());
     if let Some(gw) = e.gateway.as_mut() {
         gw.close()?;
     }

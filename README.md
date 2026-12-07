@@ -190,6 +190,27 @@ Direct CIDRs and learned addresses use kernel forwarding. On previously unclassi
 
 The managed client reserves marks `0x504b01` and `0x504b02`, filters forwarded IPv6, and blocks `198.18.0.0/15` except for an explicit server endpoint. Its blackhole route survives an unclean exit. SIGTERM releases the owned rules and restores the ARP settings. The status output includes snapshot age, carrier peers, DNS and SOCKS listener addresses.
 
+### Route BitTorrent through a separate server interface
+
+Choose an IPv4 interface that can reach BitTorrent peers directly, such as a configured WireGuard tunnel named `wg0`. Keep the server’s default route on its usual WAN interface. For a new installation, pass `--bittorrent-interface wg0` to `perekatd init`. For an existing installation, add `bittorrent` to the server’s `gateway` object, keeping the current WAN interface and source address.
+
+```json
+{
+  "mode": "server",
+  "egress_interface": "eth0",
+  "egress_source_ip": "203.0.113.20",
+  "bittorrent": { "interface": "wg0" }
+}
+```
+
+Restart the server to apply the policy. Split-TCP and TCP forwarded through the IP tunnel (including the tunnel SOCKS listener) inspect up to the first KiB for a cleartext peer handshake or HTTP tracker announce. The first outbound UDP datagram is checked for a UDP tracker connect, DHT KRPC, or a typical uTP v1 opening. Conntrack pins the UDP route before SNAT. The classifier also retains a positive decision for that address and port tuple for 120 seconds so opaque retries keep their route during an outage. Recognized flows stop when the configured interface goes down. Bringing the same interface back up with its original address restores the route.
+
+MSE/PE over TCP and HTTPS trackers use ordinary WAN egress. A silent TCP client waiting for a server greeting selects WAN after 500 ms on the raw IP path or an adaptive wait on Split-TCP. Data arriving after that decision follows the selected route. Client DIRECT rules apply before the traffic reaches the tunnel.
+
+Outgoing TCP sockets bind to their selected interface. Raw IP forwarding uses a local TCP proxy. Established UDP flows stay in the kernel. Perekat reserves mark `0x504b03`, routing table `48061`, rule priority `18061`, NFQUEUE `481` and TCP port `48061` on the TUN. You can override the table, priority, queue and port through `table_id`, `rule_priority`, `queue` and `tcp_port` inside `gateway.bittorrent`. SNAT uses the configured interface’s first primary, global-scope IPv4 address. Restart Perekat after replacing that interface or address. With strict reverse-path filtering, asymmetric replies may require loose mode (`rp_filter=2`) on that interface.
+
+In `perekatd status`, `split_tcp.bittorrent_streams` and `bittorrent.raw_tcp_connected` count successful BitTorrent TCP connections through the configured interface. `bittorrent.udp_matched` counts UDP classification verdicts that select it. Run the [BitTorrent egress test](bench/test_bittorrent.py) with the same isolated namespace wrapper as `bench/test_managed.py`.
+
 ## Manual deployment
 
 Ready-to-use configuration templates and hardened `systemd` units are located in [`deploy/`](deploy/).

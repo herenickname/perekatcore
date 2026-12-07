@@ -8,8 +8,8 @@ use perekat_peer_quic::{
 };
 use perekat_linux_io::ring_bridge::{DEFAULT_MAX_BYTES, DEFAULT_RING_CAPACITY};
 use perekat_linux_io::{
-    local_ifindex, BoundUdp, PeerRingEndpoint, RingBridge, RingEndpoint, RingFrame, UdpConfig,
-    WakerSignal,
+    resolve_bound_ifindex, BoundUdp, PeerRingEndpoint, RingBridge, RingEndpoint, RingFrame,
+    UdpConfig, WakerSignal,
 };
 use serde::Serialize;
 use std::{
@@ -235,12 +235,7 @@ impl QuicLink {
         embedded: Option<&perekat_peer_tls::EmbeddedIdentity>,
     ) -> io::Result<(Self, RingEndpoint)> {
         let (config, mode) = settings(path, role, embedded)?;
-        let assigned = local_ifindex(path.local.ip())?.ok_or(io::ErrorKind::AddrNotAvailable)?;
-        if path.ifindex.is_some_and(|index| index != assigned) {
-            return Err(invalid(
-                "QUIC bind address is not on the configured interface",
-            ));
-        }
+        let assigned = resolve_bound_ifindex(path.local.ip(), path.ifindex)?;
         let wan = BoundUdp::bind(&UdpConfig {
             local: path.local,
             ifindex: Some(assigned),

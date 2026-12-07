@@ -1,6 +1,6 @@
 //! In-process RingBridge link between the Engine event loop and the TLS carrier worker.
 use crate::config::{NetworkPath, Role};
-use perekat_linux_io::{local_ifindex, RingEndpoint};
+use perekat_linux_io::{resolve_bound_ifindex, RingEndpoint};
 use perekat_tls_carrier::{Carrier, Config, Fingerprint, Mode};
 use std::{ffi::CStr, io};
 
@@ -10,14 +10,7 @@ pub struct TlsLink {
 }
 
 fn wan_interface(path: &NetworkPath) -> io::Result<(u32, String)> {
-    let assigned = local_ifindex(path.local.ip())?.ok_or(io::ErrorKind::AddrNotAvailable)?;
-    let index = path.ifindex.unwrap_or(assigned);
-    if assigned != index {
-        return Err(io::Error::new(
-            io::ErrorKind::AddrNotAvailable,
-            "TLS bind address is not on the configured interface",
-        ));
-    }
+    let index = resolve_bound_ifindex(path.local.ip(), path.ifindex)?;
     let mut name = [0 as libc::c_char; libc::IFNAMSIZ];
     // SAFETY: if_indextoname writes at most IFNAMSIZ bytes and returns a NUL-terminated name.
     if unsafe { libc::if_indextoname(index, name.as_mut_ptr()) }.is_null() {

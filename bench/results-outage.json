@@ -1,0 +1,2350 @@
+{
+  "date": "2026-12-14",
+  "environment": "Linux, isolated network and mount namespaces, netem, one client and one server. ARM64 on both ends unless stated otherwise.",
+  "build": {
+    "rustc": "1.100.1",
+    "base": "Debian 12",
+    "profile": "release",
+    "arm64_sha256": "4b5b666eab6aead0b3fe1f6f4e2ccd71a1dd1f9f4e518fdd0e905e0084ef24a7",
+    "amd64_sha256": "a19cbb4dc3b69594bcabe5b92767e94fceba44a3f0f10fa4a9af6c9c697363bb"
+  },
+  "checks": {
+    "workspace": {
+      "passed": 344,
+      "failed": 0,
+      "ignored": 3,
+      "isolated_kernel_tests": "Gateway ownership including helper and connected GRE passed separately."
+    },
+    "install": "Both roles on both architectures in isolated Debian 12 containers. Init, check-config, install, upgrade, permissions, refusal of stale configuration and unsafe stats paths. systemd-analyze verify and stubbed systemctl. READY=1 received via local Unix datagram in managed lab.",
+    "other_linux_tests": [
+      "managed",
+      "telemetry",
+      "dhcp",
+      "dns_burst --multi-client",
+      "dns_burst --doh-stall",
+      "dns_burst --overflow",
+      "dns linux_smoke",
+      "syn_hedge",
+      "bittorrent"
+    ]
+  },
+  "measurements": {
+    "outage": "resumed_ms runs from completion of network restoration to the first application read. resume_upper_ms starts before removing the network block. max_gap_ms includes the blackout. after_gap_ms measures the next gaps.",
+    "window": "resumed_ms follows return path restoration; open_gap_ms measures time to accept at origin after restoring OPEN traffic.",
+    "half_close": "eof_after_restore_ms measures EOF delivery following the outage. closed_observed_ms includes statistics publication and has no read gap threshold."
+  },
+  "full": {
+    "architecture": "aarch64",
+    "binary_sha256": "4b5b666eab6aead0b3fe1f6f4e2ccd71a1dd1f9f4e518fdd0e905e0084ef24a7",
+    "limit_ms": 700,
+    "passed": 24,
+    "total": 24,
+    "trials": [
+      {
+        "test": "window",
+        "args": [
+          "--direction",
+          "upload",
+          "--open-cut-ms",
+          "1400"
+        ],
+        "passed": true,
+        "direction": "upload",
+        "cut_ms": 600,
+        "dropped": 18,
+        "open_cut_ms": 1400,
+        "open_gap_ms": 269.527846,
+        "at_byte": 354452,
+        "resumed_ms": 208.871609,
+        "sha256": "f55446d6f7e6816db16f8dd40b7005bdc8c74e40b6510151fe4131c2a694d60b",
+        "sha_verified": true,
+        "window_probes": 4
+      },
+      {
+        "test": "tls_stall",
+        "args": [
+          "--direction",
+          "upload",
+          "--record-mtu",
+          "9216",
+          "--block-kib",
+          "64",
+          "--seconds",
+          "5"
+        ],
+        "passed": true,
+        "direction": "upload",
+        "cut_seconds": 5,
+        "rtt_ms": 30,
+        "connections": 2,
+        "idle_seconds": 0,
+        "block_kib": 64,
+        "record_mtu": 9216,
+        "sender": "client",
+        "dropped_packets": 39,
+        "sha_verified": true,
+        "payload_bytes": 13107200,
+        "max_gap_ms": 304.397192,
+        "gap_start_ms": -26.004935,
+        "retransmits": 14
+      },
+      {
+        "test": "path_stall",
+        "args": [
+          "--direction",
+          "upload",
+          "--primary",
+          "gre",
+          "--rtt-ms",
+          "100",
+          "--block-kib",
+          "256",
+          "--both"
+        ],
+        "passed": true,
+        "direction": "upload",
+        "cut_seconds": 5,
+        "rtt_ms": 100,
+        "standby_rtt_ms": 150,
+        "primary": "gre",
+        "block_kib": 256,
+        "dropped_packets": 1829,
+        "drops": {
+          "down": 464,
+          "up": 1365
+        },
+        "received_during_cut": 22476896,
+        "sha_verified": true,
+        "payload_bytes": 68157440,
+        "max_gap_ms": 293.133773,
+        "gap_start_ms": 41.134452,
+        "bulk": [
+          "gre",
+          "tls",
+          "gre"
+        ],
+        "bulk_return_observed_ms": 3474,
+        "tx_source": "split_tx_bytes",
+        "tx_before": {
+          "quic": 0,
+          "tls": 0,
+          "gre": 5036960
+        },
+        "tx_during": {
+          "quic": 623842,
+          "tls": 21085962,
+          "gre": 0
+        },
+        "tx_after": {
+          "quic": 0,
+          "tls": 15273934,
+          "gre": 18044998
+        },
+        "retransmits": 1917,
+        "backup_acks": 1,
+        "path_migrations": 1864
+      },
+      {
+        "test": "window",
+        "args": [
+          "--direction",
+          "upload",
+          "--cut-ms",
+          "1300"
+        ],
+        "passed": true,
+        "direction": "upload",
+        "cut_ms": 1300,
+        "dropped": 34,
+        "open_cut_ms": 0,
+        "open_gap_ms": null,
+        "at_byte": 363704,
+        "resumed_ms": 104.88441,
+        "sha256": "f55446d6f7e6816db16f8dd40b7005bdc8c74e40b6510151fe4131c2a694d60b",
+        "sha_verified": true,
+        "window_probes": 5
+      },
+      {
+        "test": "window",
+        "args": [
+          "--direction",
+          "upload",
+          "--cut-ms",
+          "2700"
+        ],
+        "passed": true,
+        "direction": "upload",
+        "cut_ms": 2700,
+        "dropped": 71,
+        "open_cut_ms": 0,
+        "open_gap_ms": null,
+        "at_byte": 363704,
+        "resumed_ms": 171.927215,
+        "sha256": "f55446d6f7e6816db16f8dd40b7005bdc8c74e40b6510151fe4131c2a694d60b",
+        "sha_verified": true,
+        "window_probes": 8
+      },
+      {
+        "test": "tls_stall",
+        "args": [
+          "--direction",
+          "upload",
+          "--no-cut",
+          "--record-mtu",
+          "4096",
+          "--block-kib",
+          "64",
+          "--seconds",
+          "2"
+        ],
+        "passed": true,
+        "direction": "upload",
+        "cut_seconds": 0,
+        "rtt_ms": 30,
+        "connections": 2,
+        "idle_seconds": 0,
+        "block_kib": 64,
+        "record_mtu": 4096,
+        "sender": "client",
+        "dropped_packets": 0,
+        "sha_verified": true,
+        "payload_bytes": 9175040,
+        "max_gap_ms": 52.253455,
+        "gap_start_ms": -1100.837893,
+        "retransmits": 0
+      },
+      {
+        "test": "tls_stall",
+        "args": [
+          "--direction",
+          "upload",
+          "--rtt-ms",
+          "100"
+        ],
+        "passed": true,
+        "direction": "upload",
+        "cut_seconds": 20,
+        "rtt_ms": 100,
+        "connections": 2,
+        "idle_seconds": 0,
+        "block_kib": 1,
+        "record_mtu": 1440,
+        "sender": "client",
+        "dropped_packets": 40,
+        "sha_verified": true,
+        "payload_bytes": 512000,
+        "max_gap_ms": 461.876784,
+        "gap_start_ms": 17.750695,
+        "retransmits": 7
+      },
+      {
+        "test": "path_stall",
+        "args": [
+          "--direction",
+          "upload",
+          "--primary",
+          "quic",
+          "--rtt-ms",
+          "100"
+        ],
+        "passed": true,
+        "direction": "upload",
+        "cut_seconds": 5,
+        "rtt_ms": 100,
+        "standby_rtt_ms": 150,
+        "primary": "quic",
+        "block_kib": 1,
+        "dropped_packets": 713,
+        "drops": {
+          "up": 713
+        },
+        "received_during_cut": 81920,
+        "sha_verified": true,
+        "payload_bytes": 266240,
+        "max_gap_ms": 320.10859,
+        "gap_start_ms": 14.108436,
+        "bulk": [
+          "quic",
+          "gre",
+          "quic"
+        ],
+        "bulk_return_observed_ms": 4506,
+        "tx_source": "split_tx_bytes",
+        "tx_before": {
+          "quic": 20800,
+          "tls": 0,
+          "gre": 0
+        },
+        "tx_during": {
+          "quic": 0,
+          "tls": 0,
+          "gre": 82160
+        },
+        "tx_after": {
+          "quic": 10400,
+          "tls": 0,
+          "gre": 112320
+        },
+        "retransmits": 5,
+        "backup_acks": 3,
+        "path_migrations": 5
+      },
+      {
+        "test": "path_stall",
+        "args": [
+          "--direction",
+          "upload",
+          "--primary",
+          "tls",
+          "--rtt-ms",
+          "100"
+        ],
+        "passed": true,
+        "direction": "upload",
+        "cut_seconds": 5,
+        "rtt_ms": 100,
+        "standby_rtt_ms": 150,
+        "primary": "tls",
+        "block_kib": 1,
+        "dropped_packets": 101,
+        "drops": {
+          "up": 101
+        },
+        "received_during_cut": 81920,
+        "sha_verified": true,
+        "payload_bytes": 266240,
+        "max_gap_ms": 332.343085,
+        "gap_start_ms": 13.463635,
+        "bulk": [
+          "tls",
+          "quic",
+          "tls"
+        ],
+        "bulk_return_observed_ms": 4995,
+        "tx_source": "split_tx_bytes",
+        "tx_before": {
+          "quic": 0,
+          "tls": 20800,
+          "gre": 0
+        },
+        "tx_during": {
+          "quic": 81120,
+          "tls": 0,
+          "gre": 0
+        },
+        "tx_after": {
+          "quic": 113360,
+          "tls": 9360,
+          "gre": 0
+        },
+        "retransmits": 5,
+        "backup_acks": 3,
+        "path_migrations": 5
+      },
+      {
+        "test": "window",
+        "args": [
+          "--direction",
+          "download",
+          "--open-cut-ms",
+          "1400"
+        ],
+        "passed": true,
+        "direction": "download",
+        "cut_ms": 600,
+        "dropped": 20,
+        "open_cut_ms": 1400,
+        "open_gap_ms": 279.130134,
+        "at_byte": 354452,
+        "resumed_ms": 423.453327,
+        "sha256": "f55446d6f7e6816db16f8dd40b7005bdc8c74e40b6510151fe4131c2a694d60b",
+        "sha_verified": true,
+        "window_probes": 5
+      },
+      {
+        "test": "tls_stall",
+        "args": [
+          "--direction",
+          "download",
+          "--record-mtu",
+          "9216",
+          "--block-kib",
+          "64",
+          "--seconds",
+          "5"
+        ],
+        "passed": true,
+        "direction": "download",
+        "cut_seconds": 5,
+        "rtt_ms": 30,
+        "connections": 2,
+        "idle_seconds": 0,
+        "block_kib": 64,
+        "record_mtu": 9216,
+        "sender": "server",
+        "dropped_packets": 106,
+        "sha_verified": true,
+        "payload_bytes": 13107200,
+        "max_gap_ms": 278.365249,
+        "gap_start_ms": -19.454673,
+        "retransmits": 22
+      },
+      {
+        "test": "path_stall",
+        "args": [
+          "--direction",
+          "download",
+          "--primary",
+          "gre",
+          "--rtt-ms",
+          "100",
+          "--block-kib",
+          "256",
+          "--both"
+        ],
+        "passed": true,
+        "direction": "download",
+        "cut_seconds": 5,
+        "rtt_ms": 100,
+        "standby_rtt_ms": 150,
+        "primary": "gre",
+        "block_kib": 256,
+        "dropped_packets": 1537,
+        "drops": {
+          "down": 1114,
+          "up": 423
+        },
+        "received_during_cut": 22611262,
+        "sha_verified": true,
+        "payload_bytes": 68157440,
+        "max_gap_ms": 350.549992,
+        "gap_start_ms": 49.002978,
+        "bulk": [
+          "gre",
+          "tls",
+          "gre"
+        ],
+        "bulk_return_observed_ms": 2857,
+        "tx_source": "split_tx_bytes",
+        "tx_before": {
+          "quic": 0,
+          "tls": 0,
+          "gre": 5171206
+        },
+        "tx_during": {
+          "quic": 993152,
+          "tls": 22448962,
+          "gre": 0
+        },
+        "tx_after": {
+          "quic": 0,
+          "tls": 17357378,
+          "gre": 16014840
+        },
+        "retransmits": 1879,
+        "backup_acks": 1,
+        "path_migrations": 1716
+      },
+      {
+        "test": "window",
+        "args": [
+          "--direction",
+          "download",
+          "--cut-ms",
+          "1300"
+        ],
+        "passed": true,
+        "direction": "download",
+        "cut_ms": 1300,
+        "dropped": 33,
+        "open_cut_ms": 0,
+        "open_gap_ms": null,
+        "at_byte": 354438,
+        "resumed_ms": 481.296714,
+        "sha256": "f55446d6f7e6816db16f8dd40b7005bdc8c74e40b6510151fe4131c2a694d60b",
+        "sha_verified": true,
+        "window_probes": 6
+      },
+      {
+        "test": "window",
+        "args": [
+          "--direction",
+          "download",
+          "--cut-ms",
+          "2700"
+        ],
+        "passed": true,
+        "direction": "download",
+        "cut_ms": 2700,
+        "dropped": 69,
+        "open_cut_ms": 0,
+        "open_gap_ms": null,
+        "at_byte": 354438,
+        "resumed_ms": 106.419485,
+        "sha256": "f55446d6f7e6816db16f8dd40b7005bdc8c74e40b6510151fe4131c2a694d60b",
+        "sha_verified": true,
+        "window_probes": 8
+      },
+      {
+        "test": "tls_stall",
+        "args": [
+          "--direction",
+          "download",
+          "--no-cut",
+          "--record-mtu",
+          "4096",
+          "--block-kib",
+          "64",
+          "--seconds",
+          "2"
+        ],
+        "passed": true,
+        "direction": "download",
+        "cut_seconds": 0,
+        "rtt_ms": 30,
+        "connections": 2,
+        "idle_seconds": 0,
+        "block_kib": 64,
+        "record_mtu": 4096,
+        "sender": "server",
+        "dropped_packets": 0,
+        "sha_verified": true,
+        "payload_bytes": 9175040,
+        "max_gap_ms": 53.305627,
+        "gap_start_ms": 4676.419928,
+        "retransmits": 0
+      },
+      {
+        "test": "tls_stall",
+        "args": [
+          "--direction",
+          "download",
+          "--rtt-ms",
+          "100"
+        ],
+        "passed": true,
+        "direction": "download",
+        "cut_seconds": 20,
+        "rtt_ms": 100,
+        "connections": 2,
+        "idle_seconds": 0,
+        "block_kib": 1,
+        "record_mtu": 1440,
+        "sender": "server",
+        "dropped_packets": 27,
+        "sha_verified": true,
+        "payload_bytes": 512000,
+        "max_gap_ms": 533.546304,
+        "gap_start_ms": -42.4758,
+        "retransmits": 9
+      },
+      {
+        "test": "path_stall",
+        "args": [
+          "--direction",
+          "download",
+          "--primary",
+          "quic",
+          "--rtt-ms",
+          "100"
+        ],
+        "passed": true,
+        "direction": "download",
+        "cut_seconds": 5,
+        "rtt_ms": 100,
+        "standby_rtt_ms": 150,
+        "primary": "quic",
+        "block_kib": 1,
+        "dropped_packets": 718,
+        "drops": {
+          "down": 718
+        },
+        "received_during_cut": 79872,
+        "sha_verified": true,
+        "payload_bytes": 266240,
+        "max_gap_ms": 318.815628,
+        "gap_start_ms": 21.055817,
+        "bulk": [
+          "quic",
+          "tls",
+          "quic"
+        ],
+        "bulk_return_observed_ms": 3508,
+        "tx_source": "split_tx_bytes",
+        "tx_before": {
+          "quic": 20800,
+          "tls": 0,
+          "gre": 0
+        },
+        "tx_during": {
+          "quic": 0,
+          "tls": 0,
+          "gre": 81120
+        },
+        "tx_after": {
+          "quic": 61360,
+          "tls": 0,
+          "gre": 70720
+        },
+        "retransmits": 5,
+        "backup_acks": 4,
+        "path_migrations": 5
+      },
+      {
+        "test": "path_stall",
+        "args": [
+          "--direction",
+          "download",
+          "--primary",
+          "tls",
+          "--rtt-ms",
+          "100"
+        ],
+        "passed": true,
+        "direction": "download",
+        "cut_seconds": 5,
+        "rtt_ms": 100,
+        "standby_rtt_ms": 150,
+        "primary": "tls",
+        "block_kib": 1,
+        "dropped_packets": 99,
+        "drops": {
+          "down": 99
+        },
+        "received_during_cut": 71680,
+        "sha_verified": true,
+        "payload_bytes": 266240,
+        "max_gap_ms": 363.587934,
+        "gap_start_ms": 14.580836,
+        "bulk": [
+          "tls",
+          "gre",
+          "tls"
+        ],
+        "bulk_return_observed_ms": 8143,
+        "tx_source": "split_tx_bytes",
+        "tx_before": {
+          "quic": 0,
+          "tls": 19760,
+          "gre": 0
+        },
+        "tx_during": {
+          "quic": 0,
+          "tls": 0,
+          "gre": 83200
+        },
+        "tx_after": {
+          "quic": 0,
+          "tls": 0,
+          "gre": 131040
+        },
+        "retransmits": 6,
+        "backup_acks": 4,
+        "path_migrations": 6
+      },
+      {
+        "test": "stream_pressure",
+        "args": [
+          "--direction",
+          "upload",
+          "--streams",
+          "6"
+        ],
+        "passed": true,
+        "direction": "upload",
+        "streams": 6,
+        "bytes_per_stream": 2097152,
+        "cold_echo": false,
+        "transport": "quic",
+        "sha_verified": true,
+        "sha256": [
+          "bd3bb76b610403361713a587579bd7d9a90365e0c1c4dc11e79c799f81934a27",
+          "0f875e25e069db78a925cc02071a0adb9689cc2caa70663fa13e74341e49cae0",
+          "b63d2f7a2d4cd0111f6c5e50600827859ad7edf5843de1453b13895956cc028d",
+          "27e4e4f85f8cfac623dea005ba409df0b49ab641ae5cf5b6645a0482d4fdc51b",
+          "3f2b3280833752784dadfe9c4157104751b66f7a9e92691843b017e6e8447b86",
+          "a3aa52a07c009aa8cebd3ca68f53ff5c5071a471c90771f8fc60a2ce1b947583"
+        ],
+        "paused_rx_bytes": 1371616,
+        "paused_rx_by_role": {
+          "server": 1371616
+        },
+        "rx_bytes": {
+          "server": 12583002,
+          "client": 96
+        },
+        "dashboard_pressure_events": 2,
+        "echo_before_release": 10,
+        "echo_target": 10,
+        "echo_ms": [
+          35.146516,
+          34.895639,
+          36.611529,
+          31.756112,
+          34.11259,
+          31.370567,
+          35.331935,
+          32.61991,
+          34.429926,
+          34.697846
+        ],
+        "max_echo_ms": 36.611529,
+        "limit_ms": 700,
+        "buffer_limit_bytes": 1048576,
+        "paused_buffered_bytes": {
+          "server": 786432,
+          "client": 640344
+        },
+        "peak_buffered_bytes": {
+          "server": 786440,
+          "client": 795648
+        },
+        "final_buffered_bytes": {
+          "server": 0,
+          "client": 0
+        },
+        "buffer_pressure_events": {
+          "server": 1,
+          "client": 2
+        }
+      },
+      {
+        "test": "stream_pressure",
+        "args": [
+          "--direction",
+          "download",
+          "--streams",
+          "6"
+        ],
+        "passed": true,
+        "direction": "download",
+        "streams": 6,
+        "bytes_per_stream": 2097152,
+        "cold_echo": false,
+        "transport": "quic",
+        "sha_verified": true,
+        "sha256": [
+          "bd3bb76b610403361713a587579bd7d9a90365e0c1c4dc11e79c799f81934a27",
+          "0f875e25e069db78a925cc02071a0adb9689cc2caa70663fa13e74341e49cae0",
+          "b63d2f7a2d4cd0111f6c5e50600827859ad7edf5843de1453b13895956cc028d",
+          "27e4e4f85f8cfac623dea005ba409df0b49ab641ae5cf5b6645a0482d4fdc51b",
+          "3f2b3280833752784dadfe9c4157104751b66f7a9e92691843b017e6e8447b86",
+          "a3aa52a07c009aa8cebd3ca68f53ff5c5071a471c90771f8fc60a2ce1b947583"
+        ],
+        "paused_rx_bytes": 1389598,
+        "paused_rx_by_role": {
+          "client": 1389598
+        },
+        "rx_bytes": {
+          "server": 96,
+          "client": 12583002
+        },
+        "dashboard_pressure_events": 1,
+        "echo_before_release": 10,
+        "echo_target": 10,
+        "echo_ms": [
+          33.343084,
+          31.779486,
+          35.819522,
+          33.536752,
+          31.717027,
+          35.510977,
+          34.2473,
+          32.409367,
+          32.294866,
+          31.792987
+        ],
+        "max_echo_ms": 35.819522,
+        "limit_ms": 700,
+        "buffer_limit_bytes": 1048576,
+        "paused_buffered_bytes": {
+          "server": 662470,
+          "client": 786432
+        },
+        "peak_buffered_bytes": {
+          "server": 798800,
+          "client": 786440
+        },
+        "final_buffered_bytes": {
+          "server": 0,
+          "client": 0
+        },
+        "buffer_pressure_events": {
+          "server": 2,
+          "client": 1
+        }
+      },
+      {
+        "test": "stream_pressure",
+        "args": [
+          "--direction",
+          "mixed",
+          "--streams",
+          "6"
+        ],
+        "passed": true,
+        "direction": "mixed",
+        "streams": 6,
+        "bytes_per_stream": 2097152,
+        "cold_echo": false,
+        "transport": "quic",
+        "sha_verified": true,
+        "sha256": [
+          "bd3bb76b610403361713a587579bd7d9a90365e0c1c4dc11e79c799f81934a27",
+          "0f875e25e069db78a925cc02071a0adb9689cc2caa70663fa13e74341e49cae0",
+          "b63d2f7a2d4cd0111f6c5e50600827859ad7edf5843de1453b13895956cc028d",
+          "27e4e4f85f8cfac623dea005ba409df0b49ab641ae5cf5b6645a0482d4fdc51b",
+          "3f2b3280833752784dadfe9c4157104751b66f7a9e92691843b017e6e8447b86",
+          "a3aa52a07c009aa8cebd3ca68f53ff5c5071a471c90771f8fc60a2ce1b947583"
+        ],
+        "paused_rx_bytes": 2116897,
+        "paused_rx_by_role": {
+          "server": 1056852,
+          "client": 1060045
+        },
+        "rx_bytes": {
+          "server": 6291549,
+          "client": 6291549
+        },
+        "dashboard_pressure_events": 6,
+        "echo_before_release": 10,
+        "echo_target": 10,
+        "echo_ms": [
+          33.200374,
+          33.819171,
+          31.399525,
+          33.072415,
+          33.609253,
+          32.824537,
+          36.592362,
+          35.130724,
+          33.207915,
+          33.973465
+        ],
+        "max_echo_ms": 36.592362,
+        "limit_ms": 700,
+        "buffer_limit_bytes": 1048576,
+        "paused_buffered_bytes": {
+          "server": 780060,
+          "client": 777644
+        },
+        "peak_buffered_bytes": {
+          "server": 804864,
+          "client": 814080
+        },
+        "final_buffered_bytes": {
+          "server": 0,
+          "client": 0
+        },
+        "buffer_pressure_events": {
+          "server": 5,
+          "client": 6
+        }
+      },
+      {
+        "test": "stream_pressure",
+        "args": [
+          "--direction",
+          "upload",
+          "--streams",
+          "12"
+        ],
+        "passed": true,
+        "direction": "upload",
+        "streams": 12,
+        "bytes_per_stream": 2097152,
+        "cold_echo": false,
+        "transport": "quic",
+        "sha_verified": true,
+        "sha256": [
+          "bd3bb76b610403361713a587579bd7d9a90365e0c1c4dc11e79c799f81934a27",
+          "0f875e25e069db78a925cc02071a0adb9689cc2caa70663fa13e74341e49cae0",
+          "b63d2f7a2d4cd0111f6c5e50600827859ad7edf5843de1453b13895956cc028d",
+          "27e4e4f85f8cfac623dea005ba409df0b49ab641ae5cf5b6645a0482d4fdc51b",
+          "3f2b3280833752784dadfe9c4157104751b66f7a9e92691843b017e6e8447b86",
+          "a3aa52a07c009aa8cebd3ca68f53ff5c5071a471c90771f8fc60a2ce1b947583",
+          "bcdeba0a3854e14cc7eb9cf89ed3d48d4a440ce5bc79b6692477c130bc9e15b7",
+          "6f148e4454ba371928cde0069df8fab1431ec78b85afbfa8413923110f3b6775",
+          "a9ca1e70d4759785e8104b338d2f4f86d207d52aae8fd56071ac5689407cdfad",
+          "088a14d5141739eb5a4116b390774778501dd9ca352581a9b385cade82f18ecc",
+          "5ec2a7f5f31382cf4f3c0bbd67844dfd320a02cfc2664ddc43e071a155b96a93",
+          "59625666225e05c580ca2f0ef168411fdb1618158f661173d3e197c13322e5bb"
+        ],
+        "paused_rx_bytes": 2005816,
+        "paused_rx_by_role": {
+          "server": 2005816
+        },
+        "rx_bytes": {
+          "server": 25165914,
+          "client": 102
+        },
+        "dashboard_pressure_events": 2,
+        "echo_before_release": 10,
+        "echo_target": 10,
+        "echo_ms": [
+          32.842413,
+          34.825597,
+          32.230157,
+          34.686012,
+          31.268273,
+          32.120031,
+          34.283051,
+          34.939639,
+          32.640703,
+          31.122939
+        ],
+        "max_echo_ms": 34.939639,
+        "limit_ms": 700,
+        "buffer_limit_bytes": 1048576,
+        "paused_buffered_bytes": {
+          "server": 826214,
+          "client": 572427
+        },
+        "peak_buffered_bytes": {
+          "server": 826222,
+          "client": 850944
+        },
+        "final_buffered_bytes": {
+          "server": 0,
+          "client": 0
+        },
+        "buffer_pressure_events": {
+          "server": 1,
+          "client": 2
+        }
+      },
+      {
+        "test": "stream_pressure",
+        "args": [
+          "--direction",
+          "download",
+          "--streams",
+          "12"
+        ],
+        "passed": true,
+        "direction": "download",
+        "streams": 12,
+        "bytes_per_stream": 2097152,
+        "cold_echo": false,
+        "transport": "quic",
+        "sha_verified": true,
+        "sha256": [
+          "bd3bb76b610403361713a587579bd7d9a90365e0c1c4dc11e79c799f81934a27",
+          "0f875e25e069db78a925cc02071a0adb9689cc2caa70663fa13e74341e49cae0",
+          "b63d2f7a2d4cd0111f6c5e50600827859ad7edf5843de1453b13895956cc028d",
+          "27e4e4f85f8cfac623dea005ba409df0b49ab641ae5cf5b6645a0482d4fdc51b",
+          "3f2b3280833752784dadfe9c4157104751b66f7a9e92691843b017e6e8447b86",
+          "a3aa52a07c009aa8cebd3ca68f53ff5c5071a471c90771f8fc60a2ce1b947583",
+          "bcdeba0a3854e14cc7eb9cf89ed3d48d4a440ce5bc79b6692477c130bc9e15b7",
+          "6f148e4454ba371928cde0069df8fab1431ec78b85afbfa8413923110f3b6775",
+          "a9ca1e70d4759785e8104b338d2f4f86d207d52aae8fd56071ac5689407cdfad",
+          "088a14d5141739eb5a4116b390774778501dd9ca352581a9b385cade82f18ecc",
+          "5ec2a7f5f31382cf4f3c0bbd67844dfd320a02cfc2664ddc43e071a155b96a93",
+          "59625666225e05c580ca2f0ef168411fdb1618158f661173d3e197c13322e5bb"
+        ],
+        "paused_rx_bytes": 1977048,
+        "paused_rx_by_role": {
+          "client": 1977048
+        },
+        "rx_bytes": {
+          "server": 102,
+          "client": 25165914
+        },
+        "dashboard_pressure_events": 1,
+        "echo_before_release": 10,
+        "echo_target": 10,
+        "echo_ms": [
+          32.539826,
+          33.44696,
+          32.490951,
+          32.409742,
+          33.235583,
+          34.036756,
+          33.835755,
+          32.282075,
+          33.253708,
+          33.392001
+        ],
+        "max_echo_ms": 34.036756,
+        "limit_ms": 700,
+        "buffer_limit_bytes": 1048576,
+        "paused_buffered_bytes": {
+          "server": 719752,
+          "client": 795648
+        },
+        "peak_buffered_bytes": {
+          "server": 841728,
+          "client": 795656
+        },
+        "final_buffered_bytes": {
+          "server": 0,
+          "client": 0
+        },
+        "buffer_pressure_events": {
+          "server": 1,
+          "client": 1
+        }
+      },
+      {
+        "test": "stream_pressure",
+        "args": [
+          "--direction",
+          "mixed",
+          "--streams",
+          "12"
+        ],
+        "passed": true,
+        "direction": "mixed",
+        "streams": 12,
+        "bytes_per_stream": 2097152,
+        "cold_echo": false,
+        "transport": "quic",
+        "sha_verified": true,
+        "sha256": [
+          "bd3bb76b610403361713a587579bd7d9a90365e0c1c4dc11e79c799f81934a27",
+          "0f875e25e069db78a925cc02071a0adb9689cc2caa70663fa13e74341e49cae0",
+          "b63d2f7a2d4cd0111f6c5e50600827859ad7edf5843de1453b13895956cc028d",
+          "27e4e4f85f8cfac623dea005ba409df0b49ab641ae5cf5b6645a0482d4fdc51b",
+          "3f2b3280833752784dadfe9c4157104751b66f7a9e92691843b017e6e8447b86",
+          "a3aa52a07c009aa8cebd3ca68f53ff5c5071a471c90771f8fc60a2ce1b947583",
+          "bcdeba0a3854e14cc7eb9cf89ed3d48d4a440ce5bc79b6692477c130bc9e15b7",
+          "6f148e4454ba371928cde0069df8fab1431ec78b85afbfa8413923110f3b6775",
+          "a9ca1e70d4759785e8104b338d2f4f86d207d52aae8fd56071ac5689407cdfad",
+          "088a14d5141739eb5a4116b390774778501dd9ca352581a9b385cade82f18ecc",
+          "5ec2a7f5f31382cf4f3c0bbd67844dfd320a02cfc2664ddc43e071a155b96a93",
+          "59625666225e05c580ca2f0ef168411fdb1618158f661173d3e197c13322e5bb"
+        ],
+        "paused_rx_bytes": 1826174,
+        "paused_rx_by_role": {
+          "server": 834998,
+          "client": 991176
+        },
+        "rx_bytes": {
+          "server": 12583008,
+          "client": 12583008
+        },
+        "dashboard_pressure_events": 5,
+        "echo_before_release": 10,
+        "echo_target": 10,
+        "echo_ms": [
+          34.945431,
+          33.78442,
+          31.106147,
+          34.926848,
+          35.318309,
+          33.984506,
+          31.14419,
+          33.86538,
+          33.041998,
+          31.822612
+        ],
+        "max_echo_ms": 35.318309,
+        "limit_ms": 700,
+        "buffer_limit_bytes": 1048576,
+        "paused_buffered_bytes": {
+          "server": 778036,
+          "client": 786432
+        },
+        "peak_buffered_bytes": {
+          "server": 810606,
+          "client": 846732
+        },
+        "final_buffered_bytes": {
+          "server": 0,
+          "client": 0
+        },
+        "buffer_pressure_events": {
+          "server": 3,
+          "client": 5
+        }
+      }
+    ]
+  },
+  "outage_only": {
+    "architecture": "aarch64",
+    "binary_sha256": "4b5b666eab6aead0b3fe1f6f4e2ccd71a1dd1f9f4e518fdd0e905e0084ef24a7",
+    "limit_ms": 700,
+    "passed": 24,
+    "total": 24,
+    "trials": [
+      {
+        "test": "window",
+        "args": [
+          "--direction",
+          "upload",
+          "--open-cut-ms",
+          "5000"
+        ],
+        "passed": true,
+        "direction": "upload",
+        "cut_ms": 600,
+        "dropped": 23,
+        "open_cut_ms": 5000,
+        "open_gap_ms": 86.627797,
+        "at_byte": 353720,
+        "resumed_ms": 459.24209,
+        "sha256": "f55446d6f7e6816db16f8dd40b7005bdc8c74e40b6510151fe4131c2a694d60b",
+        "sha_verified": true,
+        "window_probes": 5
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "upload",
+          "--transport",
+          "all",
+          "--cut-ms",
+          "5000"
+        ],
+        "passed": true,
+        "transport": "all",
+        "restore": "all",
+        "direction": "upload",
+        "rtt_ms": 30,
+        "block_kib": 1,
+        "cut_ms": 5000,
+        "actual_cut_ms": 5004.425884,
+        "drops": {
+          "up": 727,
+          "down": 171
+        },
+        "resumed_ms": 161.297298,
+        "resume_upper_ms": 163.036763,
+        "max_gap_ms": 5158.703237,
+        "before_gap_ms": 56.048428,
+        "after_gap_ms": 59.671859,
+        "bulk": [
+          "gre",
+          null,
+          "gre"
+        ],
+        "retransmits": 482,
+        "payload_bytes": 225280,
+        "sha_verified": true,
+        "sha256": "9f8849992d18eb94559c8a936dd9a206d0a860dca756ba37579574ab6416b84c",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 40,
+          "last_gap_ms": 5110,
+          "longest_gap_ms": 5110,
+          "recovered_path": 2,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          5110
+        ]
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "upload",
+          "--transport",
+          "all",
+          "--cut-ms",
+          "10000"
+        ],
+        "passed": true,
+        "transport": "all",
+        "restore": "all",
+        "direction": "upload",
+        "rtt_ms": 30,
+        "block_kib": 1,
+        "cut_ms": 10000,
+        "actual_cut_ms": 10008.51989,
+        "drops": {
+          "up": 780,
+          "down": 265
+        },
+        "resumed_ms": 122.868147,
+        "resume_upper_ms": 126.560787,
+        "max_gap_ms": 10131.60258,
+        "before_gap_ms": 56.932848,
+        "after_gap_ms": 55.67476,
+        "bulk": [
+          "quic",
+          null,
+          "quic"
+        ],
+        "retransmits": 393,
+        "payload_bytes": 327680,
+        "sha_verified": true,
+        "sha256": "1df50a0c8c49f58650049dd6d861a2775cb112f411a3763d5668639b65c442c6",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 39,
+          "last_gap_ms": 10184,
+          "longest_gap_ms": 10184,
+          "recovered_path": 2,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          10184
+        ]
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "upload",
+          "--transport",
+          "tls",
+          "--cut-ms",
+          "5000"
+        ],
+        "passed": true,
+        "transport": "tls",
+        "restore": "all",
+        "direction": "upload",
+        "rtt_ms": 30,
+        "block_kib": 1,
+        "cut_ms": 5000,
+        "actual_cut_ms": 5012.341748,
+        "drops": {
+          "up": 41,
+          "down": 17
+        },
+        "resumed_ms": 206.975977,
+        "resume_upper_ms": 209.697821,
+        "max_gap_ms": 5251.187225,
+        "before_gap_ms": 56.754139,
+        "after_gap_ms": 55.781635,
+        "bulk": [
+          "tls",
+          null,
+          "tls"
+        ],
+        "retransmits": 263,
+        "payload_bytes": 225280,
+        "sha_verified": true,
+        "sha256": "9f8849992d18eb94559c8a936dd9a206d0a860dca756ba37579574ab6416b84c",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 96,
+          "last_gap_ms": 5253,
+          "longest_gap_ms": 5253,
+          "recovered_path": 0,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          5253
+        ]
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "upload",
+          "--transport",
+          "tls",
+          "--cut-ms",
+          "10000"
+        ],
+        "passed": true,
+        "transport": "tls",
+        "restore": "all",
+        "direction": "upload",
+        "rtt_ms": 30,
+        "block_kib": 1,
+        "cut_ms": 10000,
+        "actual_cut_ms": 10006.382856,
+        "drops": {
+          "up": 70,
+          "down": 20
+        },
+        "resumed_ms": 301.967157,
+        "resume_upper_ms": 304.631041,
+        "max_gap_ms": 10326.191831,
+        "before_gap_ms": 54.295879,
+        "after_gap_ms": 55.272966,
+        "bulk": [
+          "tls",
+          null,
+          "tls"
+        ],
+        "retransmits": 254,
+        "payload_bytes": 327680,
+        "sha_verified": true,
+        "sha256": "1df50a0c8c49f58650049dd6d861a2775cb112f411a3763d5668639b65c442c6",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 0,
+          "last_gap_ms": 10348,
+          "longest_gap_ms": 10348,
+          "recovered_path": 0,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          10348
+        ]
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "upload",
+          "--transport",
+          "quic",
+          "--cut-ms",
+          "5000"
+        ],
+        "passed": true,
+        "transport": "quic",
+        "restore": "all",
+        "direction": "upload",
+        "rtt_ms": 30,
+        "block_kib": 1,
+        "cut_ms": 5000,
+        "actual_cut_ms": 5011.015413,
+        "drops": {
+          "up": 330,
+          "down": 55
+        },
+        "resumed_ms": 221.08282,
+        "resume_upper_ms": 224.338789,
+        "max_gap_ms": 5230.189644,
+        "before_gap_ms": 56.869846,
+        "after_gap_ms": 56.44266,
+        "bulk": [
+          "quic",
+          null,
+          "quic"
+        ],
+        "retransmits": 544,
+        "payload_bytes": 225280,
+        "sha_verified": true,
+        "sha256": "9f8849992d18eb94559c8a936dd9a206d0a860dca756ba37579574ab6416b84c",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 97,
+          "last_gap_ms": 5281,
+          "longest_gap_ms": 5281,
+          "recovered_path": 0,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          5281
+        ]
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "upload",
+          "--transport",
+          "quic",
+          "--cut-ms",
+          "10000"
+        ],
+        "passed": true,
+        "transport": "quic",
+        "restore": "all",
+        "direction": "upload",
+        "rtt_ms": 30,
+        "block_kib": 1,
+        "cut_ms": 10000,
+        "actual_cut_ms": 10005.554935,
+        "drops": {
+          "up": 364,
+          "down": 83
+        },
+        "resumed_ms": 352.046678,
+        "resume_upper_ms": 354.485919,
+        "max_gap_ms": 10361.165286,
+        "before_gap_ms": 55.326854,
+        "after_gap_ms": 129.096492,
+        "bulk": [
+          "quic",
+          null,
+          "quic"
+        ],
+        "retransmits": 553,
+        "payload_bytes": 327680,
+        "sha_verified": true,
+        "sha256": "1df50a0c8c49f58650049dd6d861a2775cb112f411a3763d5668639b65c442c6",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 0,
+          "last_gap_ms": 10418,
+          "longest_gap_ms": 10418,
+          "recovered_path": 0,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          10418
+        ]
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "upload",
+          "--restore",
+          "tls",
+          "--rtt-ms",
+          "100"
+        ],
+        "passed": true,
+        "transport": "all",
+        "restore": "tls",
+        "direction": "upload",
+        "rtt_ms": 100,
+        "block_kib": 1,
+        "cut_ms": 5000,
+        "actual_cut_ms": 5008.562669,
+        "drops": {
+          "up": 614,
+          "down": 211
+        },
+        "resumed_ms": 624.53585,
+        "resume_upper_ms": 627.664808,
+        "max_gap_ms": 5621.093653,
+        "before_gap_ms": 52.758403,
+        "after_gap_ms": 97.498534,
+        "bulk": [
+          "gre",
+          null,
+          "tls"
+        ],
+        "retransmits": 268,
+        "payload_bytes": 225280,
+        "sha_verified": true,
+        "sha256": "9f8849992d18eb94559c8a936dd9a206d0a860dca756ba37579574ab6416b84c",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 0,
+          "last_gap_ms": 5464,
+          "longest_gap_ms": 5464,
+          "recovered_path": 1,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          5464
+        ]
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "upload",
+          "--restore",
+          "quic",
+          "--rtt-ms",
+          "100"
+        ],
+        "passed": true,
+        "transport": "all",
+        "restore": "quic",
+        "direction": "upload",
+        "rtt_ms": 100,
+        "block_kib": 1,
+        "cut_ms": 5000,
+        "actual_cut_ms": 5006.904106,
+        "drops": {
+          "up": 615,
+          "down": 206
+        },
+        "resumed_ms": 266.202923,
+        "resume_upper_ms": 269.186837,
+        "max_gap_ms": 5245.180536,
+        "before_gap_ms": 54.782721,
+        "after_gap_ms": 253.234751,
+        "bulk": [
+          "gre",
+          null,
+          "quic"
+        ],
+        "retransmits": 371,
+        "payload_bytes": 225280,
+        "sha_verified": true,
+        "sha256": "9f8849992d18eb94559c8a936dd9a206d0a860dca756ba37579574ab6416b84c",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 0,
+          "last_gap_ms": 5178,
+          "longest_gap_ms": 5178,
+          "recovered_path": 0,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          5178
+        ]
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "upload",
+          "--restore",
+          "gre",
+          "--rtt-ms",
+          "100"
+        ],
+        "passed": true,
+        "transport": "all",
+        "restore": "gre",
+        "direction": "upload",
+        "rtt_ms": 100,
+        "block_kib": 1,
+        "cut_ms": 5000,
+        "actual_cut_ms": 5009.39168,
+        "drops": {
+          "up": 621,
+          "down": 206
+        },
+        "resumed_ms": 168.250549,
+        "resume_upper_ms": 171.727553,
+        "max_gap_ms": 5158.13068,
+        "before_gap_ms": 54.30009,
+        "after_gap_ms": 54.849597,
+        "bulk": [
+          "gre",
+          null,
+          "gre"
+        ],
+        "retransmits": 270,
+        "payload_bytes": 225280,
+        "sha_verified": true,
+        "sha256": "9f8849992d18eb94559c8a936dd9a206d0a860dca756ba37579574ab6416b84c",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 0,
+          "last_gap_ms": 5081,
+          "longest_gap_ms": 5081,
+          "recovered_path": 2,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          5081
+        ]
+      },
+      {
+        "test": "half_close",
+        "args": [
+          "--direction",
+          "upload",
+          "--loss",
+          "fin"
+        ],
+        "passed": true,
+        "direction": "upload",
+        "loss": "fin",
+        "cut_ms": 5000,
+        "dropped": {
+          "priv0": 74,
+          "pub0": 49
+        },
+        "active_during_cut": {
+          "client": 1,
+          "server": 1
+        },
+        "prefix_bytes": 65536,
+        "sha256": "7daca2095d0438260fa849183dfc67faa459fdf4936e1bc91eec6b281b27e4c2",
+        "sha_verified": true,
+        "eof_after_restore_ms": 89.940393,
+        "closed_observed_ms": 620.632507,
+        "route_recovered": true
+      },
+      {
+        "test": "half_close",
+        "args": [
+          "--direction",
+          "upload",
+          "--loss",
+          "ack"
+        ],
+        "passed": true,
+        "direction": "upload",
+        "loss": "ack",
+        "cut_ms": 5000,
+        "dropped": {
+          "priv0": 123
+        },
+        "active_during_cut": {
+          "client": 0,
+          "server": 1
+        },
+        "prefix_bytes": 65536,
+        "sha256": "7daca2095d0438260fa849183dfc67faa459fdf4936e1bc91eec6b281b27e4c2",
+        "sha_verified": true,
+        "eof_after_restore_ms": null,
+        "closed_observed_ms": 577.025808,
+        "route_recovered": true
+      },
+      {
+        "test": "window",
+        "args": [
+          "--direction",
+          "download",
+          "--open-cut-ms",
+          "5000"
+        ],
+        "passed": true,
+        "direction": "download",
+        "cut_ms": 600,
+        "dropped": 21,
+        "open_cut_ms": 5000,
+        "open_gap_ms": 113.946626,
+        "at_byte": 354452,
+        "resumed_ms": 444.554063,
+        "sha256": "f55446d6f7e6816db16f8dd40b7005bdc8c74e40b6510151fe4131c2a694d60b",
+        "sha_verified": true,
+        "window_probes": 5
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "download",
+          "--transport",
+          "all",
+          "--cut-ms",
+          "5000"
+        ],
+        "passed": true,
+        "transport": "all",
+        "restore": "all",
+        "direction": "download",
+        "rtt_ms": 30,
+        "block_kib": 1,
+        "cut_ms": 5000,
+        "actual_cut_ms": 5003.825884,
+        "drops": {
+          "up": 213,
+          "down": 615
+        },
+        "resumed_ms": 97.182348,
+        "resume_upper_ms": 99.794981,
+        "max_gap_ms": 5087.989159,
+        "before_gap_ms": 54.478009,
+        "after_gap_ms": 54.553963,
+        "bulk": [
+          "quic",
+          null,
+          "gre"
+        ],
+        "retransmits": 464,
+        "payload_bytes": 225280,
+        "sha_verified": true,
+        "sha256": "9f8849992d18eb94559c8a936dd9a206d0a860dca756ba37579574ab6416b84c",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 71,
+          "last_gap_ms": 5169,
+          "longest_gap_ms": 5169,
+          "recovered_path": 2,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          5169
+        ]
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "download",
+          "--transport",
+          "all",
+          "--cut-ms",
+          "10000"
+        ],
+        "passed": true,
+        "transport": "all",
+        "restore": "all",
+        "direction": "download",
+        "rtt_ms": 30,
+        "block_kib": 1,
+        "cut_ms": 10000,
+        "actual_cut_ms": 10009.086212,
+        "drops": {
+          "up": 349,
+          "down": 781
+        },
+        "resumed_ms": 55.534383,
+        "resume_upper_ms": 58.79156,
+        "max_gap_ms": 10098.579077,
+        "before_gap_ms": 54.364921,
+        "after_gap_ms": 54.703463,
+        "bulk": [
+          "quic",
+          null,
+          "quic"
+        ],
+        "retransmits": 460,
+        "payload_bytes": 327680,
+        "sha_verified": true,
+        "sha256": "1df50a0c8c49f58650049dd6d861a2775cb112f411a3763d5668639b65c442c6",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 45,
+          "last_gap_ms": 10080,
+          "longest_gap_ms": 10080,
+          "recovered_path": 2,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          10080
+        ]
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "download",
+          "--transport",
+          "tls",
+          "--cut-ms",
+          "5000"
+        ],
+        "passed": true,
+        "transport": "tls",
+        "restore": "all",
+        "direction": "download",
+        "rtt_ms": 30,
+        "block_kib": 1,
+        "cut_ms": 5000,
+        "actual_cut_ms": 5007.76222,
+        "drops": {
+          "up": 31,
+          "down": 27
+        },
+        "resumed_ms": 181.898906,
+        "resume_upper_ms": 184.597206,
+        "max_gap_ms": 5221.232683,
+        "before_gap_ms": 56.082177,
+        "after_gap_ms": 56.000426,
+        "bulk": [
+          "tls",
+          null,
+          "tls"
+        ],
+        "retransmits": 268,
+        "payload_bytes": 225280,
+        "sha_verified": true,
+        "sha256": "9f8849992d18eb94559c8a936dd9a206d0a860dca756ba37579574ab6416b84c",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 0,
+          "last_gap_ms": 5238,
+          "longest_gap_ms": 5238,
+          "recovered_path": 0,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          5238
+        ]
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "download",
+          "--transport",
+          "tls",
+          "--cut-ms",
+          "10000"
+        ],
+        "passed": true,
+        "transport": "tls",
+        "restore": "all",
+        "direction": "download",
+        "rtt_ms": 30,
+        "block_kib": 1,
+        "cut_ms": 10000,
+        "actual_cut_ms": 10004.909178,
+        "drops": {
+          "up": 58,
+          "down": 28
+        },
+        "resumed_ms": 326.33319,
+        "resume_upper_ms": 329.632844,
+        "max_gap_ms": 10364.035488,
+        "before_gap_ms": 56.149844,
+        "after_gap_ms": 56.076158,
+        "bulk": [
+          "tls",
+          null,
+          "tls"
+        ],
+        "retransmits": 272,
+        "payload_bytes": 327680,
+        "sha_verified": true,
+        "sha256": "1df50a0c8c49f58650049dd6d861a2775cb112f411a3763d5668639b65c442c6",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 0,
+          "last_gap_ms": 10383,
+          "longest_gap_ms": 10383,
+          "recovered_path": 0,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          10383
+        ]
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "download",
+          "--transport",
+          "quic",
+          "--cut-ms",
+          "5000"
+        ],
+        "passed": true,
+        "transport": "quic",
+        "restore": "all",
+        "direction": "download",
+        "rtt_ms": 30,
+        "block_kib": 1,
+        "cut_ms": 5000,
+        "actual_cut_ms": 5004.931861,
+        "drops": {
+          "up": 72,
+          "down": 314
+        },
+        "resumed_ms": 259.778607,
+        "resume_upper_ms": 261.041243,
+        "max_gap_ms": 5298.601139,
+        "before_gap_ms": 54.590437,
+        "after_gap_ms": 55.534653,
+        "bulk": [
+          "quic",
+          null,
+          "quic"
+        ],
+        "retransmits": 576,
+        "payload_bytes": 225280,
+        "sha_verified": true,
+        "sha256": "9f8849992d18eb94559c8a936dd9a206d0a860dca756ba37579574ab6416b84c",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 0,
+          "last_gap_ms": 5286,
+          "longest_gap_ms": 5286,
+          "recovered_path": 0,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          5286
+        ]
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "download",
+          "--transport",
+          "quic",
+          "--cut-ms",
+          "10000"
+        ],
+        "passed": true,
+        "transport": "quic",
+        "restore": "all",
+        "direction": "download",
+        "rtt_ms": 30,
+        "block_kib": 1,
+        "cut_ms": 10000,
+        "actual_cut_ms": 10012.100488,
+        "drops": {
+          "up": 132,
+          "down": 316
+        },
+        "resumed_ms": 365.602451,
+        "resume_upper_ms": 369.369734,
+        "max_gap_ms": 10415.971816,
+        "before_gap_ms": 56.719871,
+        "after_gap_ms": 54.897606,
+        "bulk": [
+          "quic",
+          null,
+          "quic"
+        ],
+        "retransmits": 541,
+        "payload_bytes": 327680,
+        "sha_verified": true,
+        "sha256": "1df50a0c8c49f58650049dd6d861a2775cb112f411a3763d5668639b65c442c6",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 91,
+          "last_gap_ms": 10433,
+          "longest_gap_ms": 10433,
+          "recovered_path": 0,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          10433
+        ]
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "download",
+          "--restore",
+          "tls",
+          "--rtt-ms",
+          "100"
+        ],
+        "passed": true,
+        "transport": "all",
+        "restore": "tls",
+        "direction": "download",
+        "rtt_ms": 100,
+        "block_kib": 1,
+        "cut_ms": 5000,
+        "actual_cut_ms": 5009.810236,
+        "drops": {
+          "up": 250,
+          "down": 559
+        },
+        "resumed_ms": 590.926632,
+        "resume_upper_ms": 594.247036,
+        "max_gap_ms": 5584.736519,
+        "before_gap_ms": 55.136899,
+        "after_gap_ms": 78.075809,
+        "bulk": [
+          "gre",
+          null,
+          "tls"
+        ],
+        "retransmits": 258,
+        "payload_bytes": 225280,
+        "sha_verified": true,
+        "sha256": "9f8849992d18eb94559c8a936dd9a206d0a860dca756ba37579574ab6416b84c",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 100,
+          "last_gap_ms": 5482,
+          "longest_gap_ms": 5482,
+          "recovered_path": 1,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          5482
+        ]
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "download",
+          "--restore",
+          "quic",
+          "--rtt-ms",
+          "100"
+        ],
+        "passed": true,
+        "transport": "all",
+        "restore": "quic",
+        "direction": "download",
+        "rtt_ms": 100,
+        "block_kib": 1,
+        "cut_ms": 5000,
+        "actual_cut_ms": 5014.296067,
+        "drops": {
+          "up": 258,
+          "down": 559
+        },
+        "resumed_ms": 192.355059,
+        "resume_upper_ms": 196.351594,
+        "max_gap_ms": 5176.101317,
+        "before_gap_ms": 55.789405,
+        "after_gap_ms": 342.324705,
+        "bulk": [
+          "gre",
+          null,
+          "quic"
+        ],
+        "retransmits": 256,
+        "payload_bytes": 225280,
+        "sha_verified": true,
+        "sha256": "9f8849992d18eb94559c8a936dd9a206d0a860dca756ba37579574ab6416b84c",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 101,
+          "last_gap_ms": 5237,
+          "longest_gap_ms": 5237,
+          "recovered_path": 0,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          5237
+        ]
+      },
+      {
+        "test": "outage",
+        "args": [
+          "--direction",
+          "download",
+          "--restore",
+          "gre",
+          "--rtt-ms",
+          "100"
+        ],
+        "passed": true,
+        "transport": "all",
+        "restore": "gre",
+        "direction": "download",
+        "rtt_ms": 100,
+        "block_kib": 1,
+        "cut_ms": 5000,
+        "actual_cut_ms": 5011.832587,
+        "drops": {
+          "up": 243,
+          "down": 562
+        },
+        "resumed_ms": 222.006402,
+        "resume_upper_ms": 225.498141,
+        "max_gap_ms": 5213.097182,
+        "before_gap_ms": 54.186307,
+        "after_gap_ms": 55.252983,
+        "bulk": [
+          "gre",
+          null,
+          "gre"
+        ],
+        "retransmits": 263,
+        "payload_bytes": 225280,
+        "sha_verified": true,
+        "sha256": "9f8849992d18eb94559c8a936dd9a206d0a860dca756ba37579574ab6416b84c",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 99,
+          "last_gap_ms": 5207,
+          "longest_gap_ms": 5207,
+          "recovered_path": 2,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          5207
+        ]
+      },
+      {
+        "test": "half_close",
+        "args": [
+          "--direction",
+          "download",
+          "--loss",
+          "fin"
+        ],
+        "passed": true,
+        "direction": "download",
+        "loss": "fin",
+        "cut_ms": 5000,
+        "dropped": {
+          "priv0": 49,
+          "pub0": 74
+        },
+        "active_during_cut": {
+          "client": 1,
+          "server": 1
+        },
+        "prefix_bytes": 65536,
+        "sha256": "7daca2095d0438260fa849183dfc67faa459fdf4936e1bc91eec6b281b27e4c2",
+        "sha_verified": true,
+        "eof_after_restore_ms": 85.034037,
+        "closed_observed_ms": 558.599891,
+        "route_recovered": true
+      },
+      {
+        "test": "half_close",
+        "args": [
+          "--direction",
+          "download",
+          "--loss",
+          "ack"
+        ],
+        "passed": true,
+        "direction": "download",
+        "loss": "ack",
+        "cut_ms": 5000,
+        "dropped": {
+          "pub0": 123
+        },
+        "active_during_cut": {
+          "client": 1,
+          "server": 0
+        },
+        "prefix_bytes": 65536,
+        "sha256": "7daca2095d0438260fa849183dfc67faa459fdf4936e1bc91eec6b281b27e4c2",
+        "sha_verified": true,
+        "eof_after_restore_ms": null,
+        "closed_observed_ms": 551.469703,
+        "route_recovered": true
+      }
+    ]
+  },
+  "high_rtt": {
+    "max_resume_ms": 0,
+    "timing_enforced": false,
+    "trials": [
+      {
+        "transport": "quic",
+        "restore": "all",
+        "direction": "download",
+        "rtt_ms": 300,
+        "block_kib": 1,
+        "cut_ms": 10000,
+        "actual_cut_ms": 10009.720407,
+        "drops": {
+          "up": 109,
+          "down": 298
+        },
+        "resumed_ms": 1491.70227,
+        "resume_upper_ms": 1494.878562,
+        "max_gap_ms": 11392.419534,
+        "before_gap_ms": 54.164463,
+        "after_gap_ms": 202.015703,
+        "bulk": [
+          "quic",
+          null,
+          "quic"
+        ],
+        "retransmits": 407,
+        "payload_bytes": 327680,
+        "sha_verified": true,
+        "sha256": "1df50a0c8c49f58650049dd6d861a2775cb112f411a3763d5668639b65c442c6",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 2,
+          "last_ack_age_ms": 0,
+          "last_gap_ms": 625,
+          "longest_gap_ms": 11047,
+          "recovered_path": 0,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          11047,
+          625
+        ]
+      },
+      {
+        "transport": "tls",
+        "restore": "all",
+        "direction": "download",
+        "rtt_ms": 300,
+        "block_kib": 1,
+        "cut_ms": 10000,
+        "actual_cut_ms": 10010.075412,
+        "drops": {
+          "up": 71,
+          "down": 48
+        },
+        "resumed_ms": 1517.131021,
+        "resume_upper_ms": 1519.814557,
+        "max_gap_ms": 11407.298229,
+        "before_gap_ms": 53.884084,
+        "after_gap_ms": 302.19973,
+        "bulk": [
+          "tls",
+          null,
+          "tls"
+        ],
+        "retransmits": 100,
+        "payload_bytes": 327680,
+        "sha_verified": true,
+        "sha256": "1df50a0c8c49f58650049dd6d861a2775cb112f411a3763d5668639b65c442c6",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 2,
+          "last_ack_age_ms": 0,
+          "last_gap_ms": 810,
+          "longest_gap_ms": 11397,
+          "recovered_path": 0,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          11397,
+          810
+        ]
+      }
+    ]
+  },
+  "mixed_architecture": {
+    "client": "arm64",
+    "server": "amd64 (emulated on ARM64 Linux)",
+    "managed_passed": true,
+    "limit_ms": 700,
+    "trials": [
+      {
+        "transport": "all",
+        "restore": "tls",
+        "direction": "upload",
+        "rtt_ms": 100,
+        "block_kib": 1,
+        "cut_ms": 5000,
+        "actual_cut_ms": 5008.441975,
+        "drops": {
+          "up": 627,
+          "down": 201
+        },
+        "resumed_ms": 632.985917,
+        "resume_upper_ms": 635.851275,
+        "max_gap_ms": 5630.089459,
+        "before_gap_ms": 52.799087,
+        "after_gap_ms": 85.6955,
+        "bulk": [
+          "gre",
+          null,
+          "tls"
+        ],
+        "retransmits": 268,
+        "payload_bytes": 225280,
+        "sha_verified": true,
+        "sha256": "9f8849992d18eb94559c8a936dd9a206d0a860dca756ba37579574ab6416b84c",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 97,
+          "last_gap_ms": 5477,
+          "longest_gap_ms": 5477,
+          "recovered_path": 1,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          5477
+        ]
+      },
+      {
+        "transport": "all",
+        "restore": "quic",
+        "direction": "upload",
+        "rtt_ms": 100,
+        "block_kib": 1,
+        "cut_ms": 5000,
+        "actual_cut_ms": 5009.526067,
+        "drops": {
+          "up": 612,
+          "down": 203
+        },
+        "resumed_ms": 165.640242,
+        "resume_upper_ms": 169.491734,
+        "max_gap_ms": 5156.650813,
+        "before_gap_ms": 56.436994,
+        "after_gap_ms": 54.828272,
+        "bulk": [
+          "gre",
+          null,
+          "quic"
+        ],
+        "retransmits": 270,
+        "payload_bytes": 225280,
+        "sha_verified": true,
+        "sha256": "9f8849992d18eb94559c8a936dd9a206d0a860dca756ba37579574ab6416b84c",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 102,
+          "last_gap_ms": 5079,
+          "longest_gap_ms": 5079,
+          "recovered_path": 0,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          5079
+        ]
+      },
+      {
+        "transport": "all",
+        "restore": "tls",
+        "direction": "download",
+        "rtt_ms": 100,
+        "block_kib": 1,
+        "cut_ms": 5000,
+        "actual_cut_ms": 5007.914969,
+        "drops": {
+          "up": 253,
+          "down": 559
+        },
+        "resumed_ms": 614.671673,
+        "resume_upper_ms": 618.618375,
+        "max_gap_ms": 5585.80182,
+        "before_gap_ms": 55.335818,
+        "after_gap_ms": 80.684123,
+        "bulk": [
+          "gre",
+          null,
+          "tls"
+        ],
+        "retransmits": 255,
+        "payload_bytes": 225280,
+        "sha_verified": true,
+        "sha256": "9f8849992d18eb94559c8a936dd9a206d0a860dca756ba37579574ab6416b84c",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 98,
+          "last_gap_ms": 5491,
+          "longest_gap_ms": 5491,
+          "recovered_path": 1,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          5491
+        ]
+      },
+      {
+        "transport": "all",
+        "restore": "quic",
+        "direction": "download",
+        "rtt_ms": 100,
+        "block_kib": 1,
+        "cut_ms": 5000,
+        "actual_cut_ms": 5008.817477,
+        "drops": {
+          "up": 250,
+          "down": 567
+        },
+        "resumed_ms": 229.285382,
+        "resume_upper_ms": 232.130782,
+        "max_gap_ms": 5219.872533,
+        "before_gap_ms": 53.146715,
+        "after_gap_ms": 235.272018,
+        "bulk": [
+          "gre",
+          null,
+          "quic"
+        ],
+        "retransmits": 334,
+        "payload_bytes": 225280,
+        "sha_verified": true,
+        "sha256": "9f8849992d18eb94559c8a936dd9a206d0a860dca756ba37579574ab6416b84c",
+        "reachability": {
+          "current_gap_ms": null,
+          "interruptions": 1,
+          "last_ack_age_ms": 99,
+          "last_gap_ms": 5170,
+          "longest_gap_ms": 5170,
+          "recovered_path": 0,
+          "state": "online"
+        },
+        "probe_gaps_ms": [
+          5170
+        ]
+      }
+    ]
+  }
+}

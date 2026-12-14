@@ -694,6 +694,7 @@ dependencies = [
  "bytes",
  "getrandom 0.2.17",
  "hex",
+ "httparse",
  "ipnet",
  "libc",
  "nfq",

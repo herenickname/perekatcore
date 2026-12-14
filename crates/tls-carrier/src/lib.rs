@@ -1,5 +1,7 @@
 //! One authenticated TCP/TLS stream carrying complete datagrams for a fixed, local Noise engine.
 mod firefox_tls;
+#[cfg(target_os = "linux")]
+mod progress;
 mod worker;
 use perekat_linux_io::ring_bridge::{DEFAULT_MAX_BYTES, DEFAULT_RING_CAPACITY};
 pub use perekat_linux_io::{EventFd, PeerRingEndpoint, RingBridge, RingEndpoint, RingFrame};
@@ -16,10 +18,11 @@ use std::{
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     thread::{self, JoinHandle},
+    time::Instant,
 };
 
 pub const MAX_DATAGRAM: usize = 65507 - 8;
@@ -55,8 +58,35 @@ pub struct Config {
     pub peer_cert_sha256: Option<[u8; 32]>,
     pub alpn: Option<Vec<Vec<u8>>>,
     pub fingerprint: Fingerprint,
+    /// Allow one delayed TCP attempt on a different ephemeral port before TLS.
+    pub syn_hedge: bool,
     /// Maximum complete Noise UDP payload accepted in either direction, before the two-byte header.
     pub max_record: usize,
+}
+
+/// A worker slot survives TCP reconnects. RTT and ACK progress belong to its
+/// current connection; byte and stall counters are cumulative for the slot.
+#[derive(Clone, Debug, Default)]
+pub struct SocketStatus {
+    pub online: bool,
+    pub generation: u64,
+    pub tx_bytes: u64,
+    pub rx_bytes: u64,
+    pub rtt_us: Option<u32>,
+    pub unacked: Option<u32>,
+    pub not_sent_bytes: Option<u32>,
+    pub deferred: bool,
+    pub ack_wait_ms: Option<u64>,
+    pub stalls: u64,
+    pub last_stall_ms: Option<u64>,
+    pub last_recovery_ms: Option<u64>,
+    stalled_at: Option<Instant>,
+}
+
+impl SocketStatus {
+    pub fn stalled(&self) -> bool {
+        self.stalled_at.is_some()
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -86,53 +116,235 @@ pub struct Status {
     pub io_disconnects: u64,
     /// Listener sessions retired after no authenticated inbound carrier records.
     pub rx_idle_disconnects: u64,
+    /// Logical TCP dials across all workers, excluding additional sockets.
     pub connect_attempts: u64,
+    /// Primary TCP dials still pending at the hedge threshold, even if disabled.
+    pub slow_connects: u64,
+    /// Dials that exhausted the shared TCP deadline before starting TLS.
+    pub connect_timeouts: u64,
+    pub syn_hedges: u64,
+    pub syn_hedge_wins: u64,
     pub rejected_peer_ip: u64,
     pub protocol_errors: u64,
     pub local_io_drops: u64,
+    pub sockets: Vec<SocketStatus>,
+    // Per-worker state; only the aggregate returned by status() has a sockets list.
+    socket: SocketStatus,
 }
 
 pub(crate) struct PoolCoord {
     online_mask: AtomicUsize,
+    recovering: AtomicBool,
+    probe_slot: AtomicUsize,
+    deferred: AtomicUsize,
+    repair: AtomicBool,
     pool_state: Arc<AtomicU64>,
-    lock: Mutex<()>,
+    // Serializes membership changes and records the last TCP ACK progress of
+    // each slot. Packet selection only needs the published atomic bitmask.
+    progress: Mutex<[Option<Instant>; 4]>,
 }
 
 impl PoolCoord {
     pub(crate) fn new(pool_state: Arc<AtomicU64>) -> Self {
         Self {
             online_mask: AtomicUsize::new(0),
+            recovering: AtomicBool::new(false),
+            probe_slot: AtomicUsize::new(0),
+            deferred: AtomicUsize::new(0),
+            repair: AtomicBool::new(false),
             pool_state,
-            lock: Mutex::new(()),
+            progress: Mutex::new([None; 4]),
         }
     }
 
     pub(crate) fn mark_online(&self, idx: usize) -> u64 {
-        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+        progress[idx] = Some(Instant::now());
+        self.deferred.fetch_and(!(1 << idx), Ordering::Release);
         let old_mask = self.online_mask.fetch_or(1usize << idx, Ordering::AcqRel);
         let cur = self.pool_state.load(Ordering::Acquire);
         let gen = cur >> 1;
         let next_gen = if old_mask == 0 {
-            gen.checked_add(1).filter(|g| *g <= u64::MAX >> 1).unwrap_or(1)
+            gen.checked_add(1)
+                .filter(|g| *g <= u64::MAX >> 1)
+                .unwrap_or(1)
         } else {
             gen
         };
         self.pool_state
             .store((next_gen << 1) | 1, Ordering::Release);
+        if self.recovering.load(Ordering::Acquire) {
+            self.probe_slot.store(idx + 1, Ordering::Release);
+        }
         next_gen
     }
 
     pub(crate) fn mark_offline(&self, idx: usize) {
-        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mask = self.online_mask.load(Ordering::Acquire) & !(1usize << idx);
+        let mut progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+        progress[idx] = None;
+        let bit = 1usize << idx;
+        let old = self.online_mask.load(Ordering::Acquire);
+        let mask = old & !bit;
         self.online_mask.store(mask, Ordering::Release);
+        if mask != 0 && old & bit != 0 && self.deferred.load(Ordering::Relaxed) & bit == 0 {
+            self.repair.store(true, Ordering::Release);
+        }
         let gen = self.pool_state.load(Ordering::Acquire) >> 1;
         self.pool_state
             .store((gen << 1) | u64::from(mask != 0), Ordering::Release);
     }
 
     pub(crate) fn online_mask(&self) -> usize {
-        self.online_mask.load(Ordering::Acquire)
+        let online = self.online_mask.load(Ordering::Acquire);
+        let ready = online & !self.deferred.load(Ordering::Acquire);
+        // A live but delayed member is preferable to no carrier at all.
+        if ready == 0 {
+            online
+        } else {
+            ready
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reserve_recovery_slot(&self, idx: usize, now: Instant) -> bool {
+        // Only one predetermined worker may refresh in a common outage.
+        // Keep another authenticated connection alive, even if it is slow.
+        if idx != 0 || !self.recovering.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+        if progress[0].is_none()
+            || !progress[1..].iter().any(Option::is_some)
+            || progress
+                .iter()
+                .flatten()
+                .any(|&at| now.saturating_duration_since(at) < std::time::Duration::from_secs(1))
+        {
+            return false;
+        }
+        progress[0] = None;
+        self.deferred.fetch_or(1, Ordering::AcqRel);
+        self.repair.store(true, Ordering::Release);
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    fn acknowledged(&self, idx: usize, now: Instant) {
+        self.progress.lock().unwrap_or_else(|e| e.into_inner())[idx] = Some(now);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn defer_if_alternate(&self, idx: usize, since: Instant, now: Instant, retire: bool) -> bool {
+        let mut progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+        // Never retire the last slot or assume the entire WAN failing is
+        // evidence against one socket. Two workers cannot retire each other.
+        let deferred = self.deferred.load(Ordering::Acquire);
+        // An ACK sampled just after the outage may still predate the loss.
+        // Require a recent witness, especially before closing a connection.
+        let fresh = std::time::Duration::from_millis(175);
+        if !progress.iter().enumerate().any(|(i, at)| {
+            i != idx
+                && deferred & (1 << i) == 0
+                && at.is_some_and(|t| t > since && now.saturating_duration_since(t) < fresh)
+        }) {
+            self.resume(idx);
+            return false;
+        }
+        if deferred & (1 << idx) == 0 {
+            self.deferred.fetch_or(1 << idx, Ordering::AcqRel);
+            self.repair.store(true, Ordering::Release);
+        }
+        if retire {
+            progress[idx] = None;
+        }
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    fn resume(&self, idx: usize) {
+        let bit = 1 << idx;
+        if self.deferred.load(Ordering::Relaxed) & bit != 0 {
+            self.deferred.fetch_and(!bit, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod pool_tests {
+    use super::*;
+
+    #[test]
+    fn common_outage_reserves_only_one_slot_and_never_the_last_one() {
+        let pool = PoolCoord::new(Arc::new(AtomicU64::new(0)));
+        pool.mark_online(0);
+        let now = Instant::now() + std::time::Duration::from_secs(3);
+        pool.recovering.store(true, Ordering::Release);
+        assert!(!pool.reserve_recovery_slot(0, now));
+        pool.mark_online(1);
+        assert!(!pool.reserve_recovery_slot(1, now));
+        assert!(!pool.reserve_recovery_slot(0, Instant::now()));
+        pool.recovering.store(false, Ordering::Release);
+        assert!(!pool.reserve_recovery_slot(0, now));
+        pool.recovering.store(true, Ordering::Release);
+        assert!(pool.reserve_recovery_slot(0, now));
+        assert_eq!(pool.online_mask(), 2);
+        assert!(!pool.reserve_recovery_slot(0, now));
+        assert!(!pool.reserve_recovery_slot(1, now));
+        pool.mark_offline(0);
+        assert_eq!(pool.mark_online(0), 1);
+        assert_eq!(pool.online_mask(), 3);
+    }
+
+    #[test]
+    fn a_deferred_slot_needs_fresh_alternate_delivery_and_keeps_the_pool_alive() {
+        let pool = PoolCoord::new(Arc::new(AtomicU64::new(0)));
+        assert_eq!(pool.mark_online(0), 1);
+        assert_eq!(pool.mark_online(1), 1);
+        let start = Instant::now();
+        assert!(!pool.defer_if_alternate(0, start, start, true));
+        let later = start + std::time::Duration::from_millis(50);
+        pool.acknowledged(1, later);
+        assert!(pool.defer_if_alternate(0, start, later, false));
+        assert_eq!(pool.online_mask(), 0b10);
+        assert!(pool.repair.swap(false, Ordering::AcqRel));
+        assert!(pool.defer_if_alternate(0, start, later, true));
+        assert!(!pool.repair.load(Ordering::Acquire));
+        assert!(!pool.defer_if_alternate(1, start, later, true));
+        pool.mark_offline(0);
+        assert_eq!(pool.online_mask(), 0b10);
+        assert_eq!(pool.mark_online(0), 1);
+        assert_eq!(pool.online_mask(), 0b11);
+        pool.mark_offline(1);
+        assert!(!pool.defer_if_alternate(0, start, later, true));
+        assert_eq!(pool.online_mask(), 1);
+    }
+
+    #[test]
+    fn the_last_ack_before_a_shared_outage_is_not_a_healthy_alternate() {
+        let pool = PoolCoord::new(Arc::new(AtomicU64::new(0)));
+        pool.mark_online(0);
+        pool.mark_online(1);
+        let start = Instant::now();
+        pool.acknowledged(1, start + std::time::Duration::from_millis(25));
+        let now = start + std::time::Duration::from_millis(300);
+        assert!(!pool.defer_if_alternate(0, start, now, true));
+        assert_eq!(pool.online_mask(), 3);
+        assert!(!pool.repair.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_short_delay_does_not_replace_a_connection() {
+        let pool = PoolCoord::new(Arc::new(AtomicU64::new(0)));
+        pool.mark_online(0);
+        pool.mark_online(1);
+        let start = Instant::now();
+        let later = start + std::time::Duration::from_millis(20);
+        pool.acknowledged(0, later);
+        assert!(pool.defer_if_alternate(1, start, later, false));
+        assert_eq!(pool.online_mask(), 1);
+        pool.resume(1);
+        assert_eq!(pool.online_mask(), 3);
+        assert_eq!(pool.pool_state.load(Ordering::Acquire), 3);
     }
 }
 
@@ -216,7 +428,9 @@ impl Config {
             || alpns.len() > 8
             || alpns.iter().any(|a| a.is_empty() || a.len() > 255)
         {
-            return Err(invalid("alpn must contain 1 to 8 non-empty entries up to 255 bytes"));
+            return Err(invalid(
+                "alpn must contain 1 to 8 non-empty entries up to 255 bytes",
+            ));
         }
         Ok(alpns)
     }
@@ -226,6 +440,11 @@ impl Config {
         embedded: Option<perekat_peer_tls::Material>,
     ) -> io::Result<(Tls, Vec<Vec<u8>>)> {
         let alpns = self.effective_alpns()?;
+        if self.syn_hedge && (!matches!(self.mode, Mode::Dial { .. }) || self.bind.port() != 0) {
+            return Err(invalid(
+                "SYN hedging requires a dialer with an ephemeral port",
+            ));
+        }
         if !(1..=MAX_DATAGRAM).contains(&self.max_record) || !unicast(self.bind.ip()) {
             return Err(invalid(
                 "invalid record limit or explicit local unicast TCP address",
@@ -410,16 +629,7 @@ impl Carrier {
             .name("perekat-tls".into())
             .spawn(move || {
                 worker::run(
-                    cfg,
-                    tls,
-                    alpns,
-                    peer_ring,
-                    cancel,
-                    share,
-                    link,
-                    listener,
-                    dial,
-                    None,
+                    cfg, tls, alpns, peer_ring, cancel, share, link, listener, dial, None,
                 )
             })?;
         Ok((
@@ -484,7 +694,13 @@ impl Carrier {
                 let acc = thread::Builder::new()
                     .name("perekat-tls-acc".into())
                     .spawn(move || {
-                        worker::accept_loop(listener, peer_ip, acc_cancel, acc_queue, acc_status_ref);
+                        worker::accept_loop(
+                            listener,
+                            peer_ip,
+                            acc_cancel,
+                            acc_queue,
+                            acc_status_ref,
+                        );
                     })?;
                 stops.push(acc_stop);
                 workers.push(acc);
@@ -557,6 +773,32 @@ impl Carrier {
         let v = self.state.load(Ordering::Acquire);
         (v & 1 != 0, v >> 1)
     }
+    pub fn take_repair_request(&self) -> bool {
+        self.pool.as_ref().is_some_and(|p| {
+            p.repair.load(Ordering::Acquire) && p.repair.swap(false, Ordering::AcqRel)
+        })
+    }
+
+    /// Enable bounded recovery of an established pool after all tunnel
+    /// probes have gone unanswered. Single-connection carriers are unchanged.
+    pub fn set_recovering(&self, active: bool) {
+        if let Some(pool) = &self.pool {
+            pool.recovering.store(active, Ordering::Release);
+        }
+    }
+
+    /// A newly authenticated socket can join without changing the generation
+    /// of the pool. Return its index in the current scheduling mask once.
+    pub fn take_recovery_probe(&self) -> Option<u64> {
+        let pool = self.pool.as_ref()?;
+        if pool.probe_slot.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let idx = pool.probe_slot.swap(0, Ordering::AcqRel).checked_sub(1)?;
+        let mask = pool.online_mask();
+        let bit = 1usize << idx;
+        (mask & bit != 0).then(|| u64::from((mask & (bit - 1)).count_ones()))
+    }
     pub fn send_ring(
         &self,
         generation: u64,
@@ -602,7 +844,13 @@ impl Carrier {
         self.tx_rings[chosen].send(generation, data)
     }
     pub fn total_tx_depth(&self) -> usize {
-        self.tx_rings.iter().map(|r| r.tx_depth()).sum()
+        let mask = self.pool.as_ref().map_or(1, |pool| pool.online_mask());
+        self.tx_rings
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| mask & (1 << i) != 0)
+            .map(|(_, ring)| ring.tx_depth())
+            .sum()
     }
     pub fn authenticated_peer(&self) -> Option<(std::time::Instant, SocketAddr)> {
         self.statuses
@@ -620,8 +868,19 @@ impl Carrier {
     pub fn status(&self) -> Status {
         let mut out = Status::default();
         let (online, generation) = self.link_state();
-        for st in &self.statuses {
+        // A pooled listener also has one acceptor, which has no TCP data slot.
+        let first = self.statuses.len() - self.tx_rings.len();
+        for (i, st) in self.statuses.iter().enumerate() {
             let s = st.lock().unwrap_or_else(|e| e.into_inner());
+            if i >= first {
+                out.sockets.push(SocketStatus {
+                    online: s.online,
+                    generation: s.generation,
+                    tx_bytes: s.tx_bytes,
+                    rx_bytes: s.rx_bytes,
+                    ..s.socket.clone()
+                });
+            }
             if out.wan_local.is_none() {
                 out.wan_local = s.wan_local;
             }
@@ -646,6 +905,10 @@ impl Carrier {
             out.io_disconnects += s.io_disconnects;
             out.rx_idle_disconnects += s.rx_idle_disconnects;
             out.connect_attempts += s.connect_attempts;
+            out.slow_connects += s.slow_connects;
+            out.connect_timeouts += s.connect_timeouts;
+            out.syn_hedges += s.syn_hedges;
+            out.syn_hedge_wins += s.syn_hedge_wins;
             out.rejected_peer_ip += s.rejected_peer_ip;
             out.protocol_errors += s.protocol_errors;
             out.local_io_drops += s.local_io_drops;

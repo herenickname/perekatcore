@@ -1,0 +1,659 @@
+{
+  "environment": "Linux aarch64, five private namespaces per run. Simulated 10 ms RTT and 100 Mbit/s WAN.",
+  "binary_sha256": {
+    "baseline": "a20e143a8dc55f47ec2a0bdc4613c53f86ace574d5e8fba8145dff65fd2ef436",
+    "updated": "e709f7b7a90cc10f550a90f9d80343471ef3dab741c792bf41210ca8ee7ad6c6"
+  },
+  "method": "bench/test_dns_burst.py, 4 workers. Two bursts of 12 UDP requests per run with distinct client IDs. Send an unrelated question after 60 ms. The smoke test is separate.",
+  "interpretation": {
+    "cold": "The lab holds a successful answer until 400 ms after the first request.",
+    "timeout": "The lab sends no upstream answer for this name. Valid client replies are SERVFAIL after the 900 ms deadline.",
+    "fast_ms": "Time for an independent question from its own send until its reply. Null means no answer before the test deadline.",
+    "policy_at_egress": "With --multi-client the lab counts replies with the expected per-client nftables set already populated.",
+    "doh_stop_ms": "From SIGTERM to daemon exit while a DoH server holds the TLS handshake. Configured timeout 5000 ms.",
+    "before_release": "With --overflow, use four distinct jobs. Admit eight duplicates while rejecting an extra UDP question and TCP client, then retry after release.",
+    "baseline": "For comparison the previous build was required to fail the new burst and shutdown checks."
+  },
+  "baseline": [
+    {
+      "max_in_flight": 4,
+      "count": 12,
+      "timeout_ms": 900,
+      "cold": {
+        "replies": 4,
+        "upstream": 4,
+        "fast_upstream": 0,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 407.40057800030627,
+        "last_ms": 407.4477019985352
+      },
+      "cache": {
+        "replies": 1,
+        "upstream": 0,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 0.30595899988838937,
+        "last_ms": 0.30595899988838937
+      },
+      "timeout": {
+        "replies": 4,
+        "upstream": 4,
+        "fast_upstream": 0,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 900.672374998976,
+        "last_ms": 903.36834199843
+      },
+      "recovery": {
+        "replies": 1,
+        "upstream": 1,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 14.510670000163373,
+        "last_ms": 14.510670000163373
+      },
+      "counters": {
+        "queries": 10,
+        "cache_hits": 1,
+        "upstream_errors": 4,
+        "stale_replies": 0,
+        "tcp_retries": 0
+      }
+    },
+    {
+      "max_in_flight": 4,
+      "count": 12,
+      "timeout_ms": 900,
+      "cold": {
+        "replies": 4,
+        "upstream": 4,
+        "fast_upstream": 0,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 411.88934100136976,
+        "last_ms": 411.9081320004625
+      },
+      "lan_clients": 1,
+      "policy_at_egress": null,
+      "cache": {
+        "replies": 1,
+        "upstream": 0,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 0.08675000026414637,
+        "last_ms": 0.08675000026414637
+      },
+      "timeout": {
+        "replies": 4,
+        "upstream": 4,
+        "fast_upstream": 0,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 904.8200060005911,
+        "last_ms": 905.1102570010698
+      },
+      "recovery": {
+        "replies": 1,
+        "upstream": 1,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 13.94486000026518,
+        "last_ms": 13.94486000026518
+      },
+      "counters": {
+        "queries": 10,
+        "cache_hits": 1,
+        "upstream_errors": 4,
+        "stale_replies": 0,
+        "tcp_retries": 0
+      }
+    },
+    {
+      "max_in_flight": 4,
+      "count": 12,
+      "timeout_ms": 900,
+      "cold": {
+        "replies": 4,
+        "upstream": 4,
+        "fast_upstream": 0,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 411.8509660002019,
+        "last_ms": 413.96022100161645
+      },
+      "lan_clients": 13,
+      "policy_at_egress": {
+        "total": 4,
+        "direct": 4,
+        "tunnel": 0,
+        "both": 0
+      },
+      "cache": {
+        "replies": 1,
+        "upstream": 0,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 0.7335840000450844,
+        "last_ms": 0.7335840000450844
+      },
+      "timeout": {
+        "replies": 4,
+        "upstream": 4,
+        "fast_upstream": 0,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 900.1819559998694,
+        "last_ms": 902.3168349995103
+      },
+      "recovery": {
+        "replies": 1,
+        "upstream": 1,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 11.555939998288522,
+        "last_ms": 11.555939998288522
+      },
+      "counters": {
+        "queries": 10,
+        "cache_hits": 1,
+        "upstream_errors": 4,
+        "stale_replies": 0,
+        "tcp_retries": 0
+      }
+    },
+    {
+      "doh_stop_ms": 4352.2631880005065,
+      "timeout_ms": 5000,
+      "counters": {
+        "queries": 4,
+        "cache_hits": 0,
+        "upstream_errors": 0,
+        "stale_replies": 0,
+        "tcp_retries": 0
+      }
+    },
+    {
+      "doh_stop_ms": 4344.341515999986,
+      "timeout_ms": 5000,
+      "counters": {
+        "queries": 4,
+        "cache_hits": 0,
+        "upstream_errors": 0,
+        "stale_replies": 0,
+        "tcp_retries": 0
+      }
+    }
+  ],
+  "updated": [
+    {
+      "max_in_flight": 4,
+      "count": 12,
+      "timeout_ms": 900,
+      "cold": {
+        "replies": 12,
+        "upstream": 1,
+        "fast_upstream": 1,
+        "fast_before_release": true,
+        "fast_ms": 11.67694400101027,
+        "first_ms": 410.63550600119925,
+        "last_ms": 410.6822979993012
+      },
+      "lan_clients": 1,
+      "policy_at_egress": null,
+      "cache": {
+        "replies": 1,
+        "upstream": 0,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 0.0635840005998034,
+        "last_ms": 0.0635840005998034
+      },
+      "timeout": {
+        "replies": 12,
+        "upstream": 1,
+        "fast_upstream": 1,
+        "fast_before_release": true,
+        "fast_ms": 11.803610999777447,
+        "first_ms": 902.1115779996762,
+        "last_ms": 902.158369000972
+      },
+      "recovery": {
+        "replies": 1,
+        "upstream": 1,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 13.64628199917206,
+        "last_ms": 13.64628199917206
+      },
+      "counters": {
+        "queries": 28,
+        "cache_hits": 1,
+        "upstream_queries": 5,
+        "coalesced": 22,
+        "upstream_errors": 1,
+        "stale_replies": 0,
+        "tcp_retries": 0
+      }
+    },
+    {
+      "max_in_flight": 4,
+      "count": 12,
+      "timeout_ms": 900,
+      "cold": {
+        "replies": 12,
+        "upstream": 1,
+        "fast_upstream": 1,
+        "fast_before_release": true,
+        "fast_ms": 13.676407001184998,
+        "first_ms": 408.42895999958273,
+        "last_ms": 414.5393900016643
+      },
+      "lan_clients": 13,
+      "policy_at_egress": {
+        "total": 13,
+        "direct": 12,
+        "tunnel": 1,
+        "both": 0
+      },
+      "cache": {
+        "replies": 1,
+        "upstream": 0,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 0.635417998637422,
+        "last_ms": 0.635417998637422
+      },
+      "timeout": {
+        "replies": 12,
+        "upstream": 1,
+        "fast_upstream": 1,
+        "fast_before_release": true,
+        "fast_ms": 12.055152999892016,
+        "first_ms": 902.6635789996362,
+        "last_ms": 902.7192880002985
+      },
+      "recovery": {
+        "replies": 1,
+        "upstream": 1,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 13.002031000723946,
+        "last_ms": 13.002031000723946
+      },
+      "counters": {
+        "queries": 28,
+        "cache_hits": 1,
+        "upstream_queries": 5,
+        "coalesced": 22,
+        "upstream_errors": 1,
+        "stale_replies": 0,
+        "tcp_retries": 0
+      }
+    },
+    {
+      "doh_stop_ms": 184.11022500004037,
+      "timeout_ms": 5000,
+      "counters": {
+        "queries": 12,
+        "cache_hits": 0,
+        "upstream_queries": 1,
+        "coalesced": 11,
+        "upstream_errors": 0,
+        "stale_replies": 0,
+        "tcp_retries": 0
+      }
+    },
+    {
+      "received": 12,
+      "recovered": true,
+      "before_release": {
+        "primary": {
+          "queries": 12,
+          "cache_hits": 0,
+          "upstream_queries": 4,
+          "coalesced": 8,
+          "upstream_errors": 0,
+          "stale_replies": 0,
+          "tcp_retries": 0
+        },
+        "secondary": null,
+        "udp_overflow": 1,
+        "tcp_overflow": 1
+      }
+    },
+    {
+      "max_in_flight": 4,
+      "count": 12,
+      "timeout_ms": 900,
+      "cold": {
+        "replies": 12,
+        "upstream": 1,
+        "fast_upstream": 1,
+        "fast_before_release": true,
+        "fast_ms": 11.965529000008246,
+        "first_ms": 411.04546499991557,
+        "last_ms": 411.08854900085134
+      },
+      "lan_clients": 1,
+      "policy_at_egress": null,
+      "cache": {
+        "replies": 1,
+        "upstream": 0,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 0.03345899858686607,
+        "last_ms": 0.03345899858686607
+      },
+      "timeout": {
+        "replies": 12,
+        "upstream": 1,
+        "fast_upstream": 1,
+        "fast_before_release": true,
+        "fast_ms": 11.514818999785348,
+        "first_ms": 900.4462820012122,
+        "last_ms": 900.4838660002861
+      },
+      "recovery": {
+        "replies": 1,
+        "upstream": 1,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 12.101278000045568,
+        "last_ms": 12.101278000045568
+      },
+      "counters": {
+        "queries": 28,
+        "cache_hits": 1,
+        "upstream_queries": 5,
+        "coalesced": 22,
+        "upstream_errors": 1,
+        "stale_replies": 0,
+        "tcp_retries": 0
+      }
+    },
+    {
+      "max_in_flight": 4,
+      "count": 12,
+      "timeout_ms": 900,
+      "cold": {
+        "replies": 12,
+        "upstream": 1,
+        "fast_upstream": 1,
+        "fast_before_release": true,
+        "fast_ms": 12.977988999409718,
+        "first_ms": 409.4621290005307,
+        "last_ms": 415.5237259983551
+      },
+      "lan_clients": 13,
+      "policy_at_egress": {
+        "total": 13,
+        "direct": 12,
+        "tunnel": 1,
+        "both": 0
+      },
+      "cache": {
+        "replies": 1,
+        "upstream": 0,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 0.9282099999836646,
+        "last_ms": 0.9282099999836646
+      },
+      "timeout": {
+        "replies": 12,
+        "upstream": 1,
+        "fast_upstream": 1,
+        "fast_before_release": true,
+        "fast_ms": 12.389655001243227,
+        "first_ms": 900.0951150010224,
+        "last_ms": 900.1486149991251
+      },
+      "recovery": {
+        "replies": 1,
+        "upstream": 1,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 13.465572999848519,
+        "last_ms": 13.465572999848519
+      },
+      "counters": {
+        "queries": 28,
+        "cache_hits": 1,
+        "upstream_queries": 5,
+        "coalesced": 22,
+        "upstream_errors": 1,
+        "stale_replies": 0,
+        "tcp_retries": 0
+      }
+    },
+    {
+      "doh_stop_ms": 133.42647999888868,
+      "timeout_ms": 5000,
+      "counters": {
+        "queries": 12,
+        "cache_hits": 0,
+        "upstream_queries": 1,
+        "coalesced": 11,
+        "upstream_errors": 0,
+        "stale_replies": 0,
+        "tcp_retries": 0
+      }
+    },
+    {
+      "received": 12,
+      "recovered": true,
+      "before_release": {
+        "primary": {
+          "queries": 12,
+          "cache_hits": 0,
+          "upstream_queries": 4,
+          "coalesced": 8,
+          "upstream_errors": 0,
+          "stale_replies": 0,
+          "tcp_retries": 0
+        },
+        "secondary": null,
+        "udp_overflow": 1,
+        "tcp_overflow": 1
+      }
+    },
+    {
+      "max_in_flight": 4,
+      "count": 12,
+      "timeout_ms": 900,
+      "cold": {
+        "replies": 12,
+        "upstream": 1,
+        "fast_upstream": 1,
+        "fast_before_release": true,
+        "fast_ms": 12.171361999207875,
+        "first_ms": 407.0875400011573,
+        "last_ms": 407.16699800032075
+      },
+      "lan_clients": 1,
+      "policy_at_egress": null,
+      "cache": {
+        "replies": 1,
+        "upstream": 0,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 0.07195900070655625,
+        "last_ms": 0.07195900070655625
+      },
+      "timeout": {
+        "replies": 12,
+        "upstream": 1,
+        "fast_upstream": 1,
+        "fast_before_release": true,
+        "fast_ms": 11.52256900059001,
+        "first_ms": 902.9064549995383,
+        "last_ms": 902.9101630003424
+      },
+      "recovery": {
+        "replies": 1,
+        "upstream": 1,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 14.300532999186544,
+        "last_ms": 14.300532999186544
+      },
+      "counters": {
+        "queries": 28,
+        "cache_hits": 1,
+        "upstream_queries": 5,
+        "coalesced": 22,
+        "upstream_errors": 1,
+        "stale_replies": 0,
+        "tcp_retries": 0
+      }
+    },
+    {
+      "max_in_flight": 4,
+      "count": 12,
+      "timeout_ms": 900,
+      "cold": {
+        "replies": 12,
+        "upstream": 1,
+        "fast_upstream": 1,
+        "fast_before_release": true,
+        "fast_ms": 16.449622000436648,
+        "first_ms": 406.0909130002983,
+        "last_ms": 413.08605399899534
+      },
+      "lan_clients": 13,
+      "policy_at_egress": {
+        "total": 13,
+        "direct": 12,
+        "tunnel": 1,
+        "both": 0
+      },
+      "cache": {
+        "replies": 1,
+        "upstream": 0,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 2.154629999495228,
+        "last_ms": 2.154629999495228
+      },
+      "timeout": {
+        "replies": 12,
+        "upstream": 1,
+        "fast_upstream": 1,
+        "fast_before_release": true,
+        "fast_ms": 13.736156999584637,
+        "first_ms": 901.7457849986386,
+        "last_ms": 901.8353689989453
+      },
+      "recovery": {
+        "replies": 1,
+        "upstream": 1,
+        "fast_upstream": null,
+        "fast_before_release": false,
+        "fast_ms": null,
+        "first_ms": 12.334486998952343,
+        "last_ms": 12.334486998952343
+      },
+      "counters": {
+        "queries": 28,
+        "cache_hits": 1,
+        "upstream_queries": 5,
+        "coalesced": 22,
+        "upstream_errors": 1,
+        "stale_replies": 0,
+        "tcp_retries": 0
+      }
+    },
+    {
+      "doh_stop_ms": 174.56611799934763,
+      "timeout_ms": 5000,
+      "counters": {
+        "queries": 12,
+        "cache_hits": 0,
+        "upstream_queries": 1,
+        "coalesced": 11,
+        "upstream_errors": 0,
+        "stale_replies": 0,
+        "tcp_retries": 0
+      }
+    },
+    {
+      "received": 12,
+      "recovered": true,
+      "before_release": {
+        "primary": {
+          "queries": 12,
+          "cache_hits": 0,
+          "upstream_queries": 4,
+          "coalesced": 8,
+          "upstream_errors": 0,
+          "stale_replies": 0,
+          "tcp_retries": 0
+        },
+        "secondary": null,
+        "udp_overflow": 1,
+        "tcp_overflow": 1
+      }
+    }
+  ],
+  "smoke": {
+    "dns": {
+      "denied_udp_no_reply": true,
+      "denied_tcp_closed": true,
+      "small": {
+        "bytes": 49,
+        "sha256": "392ce2baa0d0b89280102038a3865f5358cf0e1fb4b48101ac624de44740cebc",
+        "id": 30273
+      },
+      "truncated_udp_bytes": 28,
+      "large": {
+        "bytes": 9090,
+        "sha256": "ede077174d004994d1d602e5b93a3810bd0ff6b6214d41a70e066acc5af7d3f1",
+        "id": 30274
+      },
+      "medium": {
+        "bytes": 806,
+        "sha256": "fd551d202c1fb918e8de8a29a57a9333f05104811cc71873e1bdbb8aea62ee05",
+        "id": 30275
+      }
+    },
+    "dns_counters": {
+      "cache_hits": 0,
+      "coalesced": 0,
+      "queries": 4,
+      "stale_replies": 0,
+      "tcp_retries": 2,
+      "upstream_errors": 0,
+      "upstream_queries": 4
+    },
+    "clean_shutdown": true,
+    "dns_lan_namespace_removed": true,
+    "tun_byte_delta": {
+      "server": {
+        "tx": 20454,
+        "rx": 1658
+      },
+      "client": {
+        "tx": 1658,
+        "rx": 20506
+      }
+    }
+  }
+}

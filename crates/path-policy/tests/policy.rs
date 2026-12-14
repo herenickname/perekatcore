@@ -78,11 +78,13 @@ fn live_token_storage_bounded_and_cleared_on_epoch_and_generation() {
     for i in 1..=MAX_PROBES_PER_PATH {
         p.record_probe(k, token(i as u128), 1200, t).unwrap();
     }
+    assert_eq!(p.probe_size(k), None);
     assert_eq!(
         p.record_probe(k, token(99), 1200, t),
         Err(PolicyError::TooManyProbes)
     );
     p.expire(t + ms(1000));
+    assert!(p.probe_size(k).is_some());
     p.record_probe(k, token(99), 1200, t + ms(1001)).unwrap();
     let k2 = p.reset_path(k, 1280).unwrap();
     assert_eq!(

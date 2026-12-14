@@ -1,0 +1,929 @@
+{
+  "architecture": "aarch64",
+  "binary_sha256": "ceb472bb2448faabbf850b0be111f40c271b2c10f2165f00d02c5b9644bb589a",
+  "limit_ms": 700,
+  "passed": 24,
+  "total": 24,
+  "trials": [
+    {
+      "test": "window",
+      "args": [
+        "--direction",
+        "upload",
+        "--open-cut-ms",
+        "1400"
+      ],
+      "passed": true,
+      "direction": "upload",
+      "cut_ms": 600,
+      "dropped": 16,
+      "open_cut_ms": 1400,
+      "open_gap_ms": 273.576833,
+      "at_byte": 354452,
+      "resumed_ms": 521.680691,
+      "sha256": "f55446d6f7e6816db16f8dd40b7005bdc8c74e40b6510151fe4131c2a694d60b",
+      "window_probes": 5
+    },
+    {
+      "test": "tls_stall",
+      "args": [
+        "--direction",
+        "upload",
+        "--record-mtu",
+        "9216",
+        "--block-kib",
+        "64",
+        "--seconds",
+        "5"
+      ],
+      "passed": true,
+      "direction": "upload",
+      "cut_seconds": 5,
+      "rtt_ms": 30,
+      "connections": 2,
+      "idle_seconds": 0,
+      "block_kib": 64,
+      "record_mtu": 9216,
+      "sender": "client",
+      "dropped_packets": 36,
+      "sha_verified": true,
+      "payload_bytes": 13107200,
+      "max_gap_ms": 287.703296,
+      "gap_start_ms": -19.315283,
+      "retransmits": 15
+    },
+    {
+      "test": "path_stall",
+      "args": [
+        "--direction",
+        "upload",
+        "--primary",
+        "gre",
+        "--rtt-ms",
+        "100",
+        "--block-kib",
+        "256",
+        "--both"
+      ],
+      "passed": true,
+      "direction": "upload",
+      "cut_seconds": 5,
+      "rtt_ms": 100,
+      "standby_rtt_ms": 150,
+      "primary": "gre",
+      "block_kib": 256,
+      "dropped_packets": 2964,
+      "drops": {
+        "down": 503,
+        "up": 2461
+      },
+      "received_during_cut": 22269442,
+      "sha_verified": true,
+      "payload_bytes": 68157440,
+      "max_gap_ms": 410.981935,
+      "gap_start_ms": 35.568866,
+      "bulk": [
+        "gre",
+        "quic",
+        "gre"
+      ],
+      "bulk_return_observed_ms": 3467,
+      "tx_source": "split_tx_bytes",
+      "tx_before": {
+        "quic": 0,
+        "tls": 0,
+        "gre": 5185090
+      },
+      "tx_during": {
+        "quic": 20321236,
+        "tls": 2625718,
+        "gre": 0
+      },
+      "tx_after": {
+        "quic": 30648528,
+        "tls": 0,
+        "gre": 2727254
+      },
+      "retransmits": 4876,
+      "path_migrations": 4657
+    },
+    {
+      "test": "window",
+      "args": [
+        "--direction",
+        "upload",
+        "--cut-ms",
+        "1300"
+      ],
+      "passed": true,
+      "direction": "upload",
+      "cut_ms": 1300,
+      "dropped": 36,
+      "open_cut_ms": 0,
+      "open_gap_ms": null,
+      "at_byte": 364484,
+      "resumed_ms": 86.940025,
+      "sha256": "f55446d6f7e6816db16f8dd40b7005bdc8c74e40b6510151fe4131c2a694d60b",
+      "window_probes": 5
+    },
+    {
+      "test": "window",
+      "args": [
+        "--direction",
+        "upload",
+        "--cut-ms",
+        "2700"
+      ],
+      "passed": true,
+      "direction": "upload",
+      "cut_ms": 2700,
+      "dropped": 66,
+      "open_cut_ms": 0,
+      "open_gap_ms": null,
+      "at_byte": 354452,
+      "resumed_ms": 377.617314,
+      "sha256": "f55446d6f7e6816db16f8dd40b7005bdc8c74e40b6510151fe4131c2a694d60b",
+      "window_probes": 9
+    },
+    {
+      "test": "tls_stall",
+      "args": [
+        "--direction",
+        "upload",
+        "--no-cut",
+        "--record-mtu",
+        "4096",
+        "--block-kib",
+        "64",
+        "--seconds",
+        "2"
+      ],
+      "passed": true,
+      "direction": "upload",
+      "cut_seconds": 0,
+      "rtt_ms": 30,
+      "connections": 2,
+      "idle_seconds": 0,
+      "block_kib": 64,
+      "record_mtu": 4096,
+      "sender": "client",
+      "dropped_packets": 0,
+      "sha_verified": true,
+      "payload_bytes": 9175040,
+      "max_gap_ms": 52.174533,
+      "gap_start_ms": 912.50634,
+      "retransmits": 0
+    },
+    {
+      "test": "tls_stall",
+      "args": [
+        "--direction",
+        "upload",
+        "--rtt-ms",
+        "100"
+      ],
+      "passed": true,
+      "direction": "upload",
+      "cut_seconds": 20,
+      "rtt_ms": 100,
+      "connections": 2,
+      "idle_seconds": 0,
+      "block_kib": 1,
+      "record_mtu": 1440,
+      "sender": "client",
+      "dropped_packets": 41,
+      "sha_verified": true,
+      "payload_bytes": 512000,
+      "max_gap_ms": 487.859879,
+      "gap_start_ms": 8.130163,
+      "retransmits": 9
+    },
+    {
+      "test": "path_stall",
+      "args": [
+        "--direction",
+        "upload",
+        "--primary",
+        "quic",
+        "--rtt-ms",
+        "100"
+      ],
+      "passed": true,
+      "direction": "upload",
+      "cut_seconds": 5,
+      "rtt_ms": 100,
+      "standby_rtt_ms": 150,
+      "primary": "quic",
+      "block_kib": 1,
+      "dropped_packets": 713,
+      "drops": {
+        "up": 713
+      },
+      "received_during_cut": 79872,
+      "sha_verified": true,
+      "payload_bytes": 266240,
+      "max_gap_ms": 316.881297,
+      "gap_start_ms": 6.895824,
+      "bulk": [
+        "quic",
+        "gre",
+        "quic"
+      ],
+      "bulk_return_observed_ms": 4518,
+      "tx_source": "split_tx_bytes",
+      "tx_before": {
+        "quic": 19760,
+        "tls": 0,
+        "gre": 0
+      },
+      "tx_during": {
+        "quic": 0,
+        "tls": 0,
+        "gre": 81120
+      },
+      "tx_after": {
+        "quic": 19760,
+        "tls": 0,
+        "gre": 102960
+      },
+      "retransmits": 5,
+      "path_migrations": 5
+    },
+    {
+      "test": "path_stall",
+      "args": [
+        "--direction",
+        "upload",
+        "--primary",
+        "tls",
+        "--rtt-ms",
+        "100"
+      ],
+      "passed": true,
+      "direction": "upload",
+      "cut_seconds": 5,
+      "rtt_ms": 100,
+      "standby_rtt_ms": 150,
+      "primary": "tls",
+      "block_kib": 1,
+      "dropped_packets": 98,
+      "drops": {
+        "up": 98
+      },
+      "received_during_cut": 80896,
+      "sha_verified": true,
+      "payload_bytes": 266240,
+      "max_gap_ms": 335.304216,
+      "gap_start_ms": 4.316811,
+      "bulk": [
+        "tls",
+        "quic",
+        "tls"
+      ],
+      "bulk_return_observed_ms": 4908,
+      "tx_source": "split_tx_bytes",
+      "tx_before": {
+        "quic": 0,
+        "tls": 20800,
+        "gre": 0
+      },
+      "tx_during": {
+        "quic": 81120,
+        "tls": 0,
+        "gre": 0
+      },
+      "tx_after": {
+        "quic": 110240,
+        "tls": 20800,
+        "gre": 0
+      },
+      "retransmits": 5,
+      "path_migrations": 5
+    },
+    {
+      "test": "window",
+      "args": [
+        "--direction",
+        "download",
+        "--open-cut-ms",
+        "1400"
+      ],
+      "passed": true,
+      "direction": "download",
+      "cut_ms": 600,
+      "dropped": 21,
+      "open_cut_ms": 1400,
+      "open_gap_ms": 280.680797,
+      "at_byte": 354452,
+      "resumed_ms": 454.183598,
+      "sha256": "f55446d6f7e6816db16f8dd40b7005bdc8c74e40b6510151fe4131c2a694d60b",
+      "window_probes": 5
+    },
+    {
+      "test": "tls_stall",
+      "args": [
+        "--direction",
+        "download",
+        "--record-mtu",
+        "9216",
+        "--block-kib",
+        "64",
+        "--seconds",
+        "5"
+      ],
+      "passed": true,
+      "direction": "download",
+      "cut_seconds": 5,
+      "rtt_ms": 30,
+      "connections": 2,
+      "idle_seconds": 0,
+      "block_kib": 64,
+      "record_mtu": 9216,
+      "sender": "server",
+      "dropped_packets": 91,
+      "sha_verified": true,
+      "payload_bytes": 13107200,
+      "max_gap_ms": 284.755566,
+      "gap_start_ms": -18.100334,
+      "retransmits": 20
+    },
+    {
+      "test": "path_stall",
+      "args": [
+        "--direction",
+        "download",
+        "--primary",
+        "gre",
+        "--rtt-ms",
+        "100",
+        "--block-kib",
+        "256",
+        "--both"
+      ],
+      "passed": true,
+      "direction": "download",
+      "cut_seconds": 5,
+      "rtt_ms": 100,
+      "standby_rtt_ms": 150,
+      "primary": "gre",
+      "block_kib": 256,
+      "dropped_packets": 1902,
+      "drops": {
+        "down": 1409,
+        "up": 493
+      },
+      "received_during_cut": 22470766,
+      "sha_verified": true,
+      "payload_bytes": 68157440,
+      "max_gap_ms": 407.624008,
+      "gap_start_ms": 51.083653,
+      "bulk": [
+        "gre",
+        "tls",
+        "gre"
+      ],
+      "bulk_return_observed_ms": 3373,
+      "tx_source": "split_tx_bytes",
+      "tx_before": {
+        "quic": 0,
+        "tls": 0,
+        "gre": 5042216
+      },
+      "tx_during": {
+        "quic": 2222670,
+        "tls": 21877454,
+        "gre": 0
+      },
+      "tx_after": {
+        "quic": 0,
+        "tls": 32379564,
+        "gre": 739230
+      },
+      "retransmits": 3300,
+      "path_migrations": 2691
+    },
+    {
+      "test": "window",
+      "args": [
+        "--direction",
+        "download",
+        "--cut-ms",
+        "1300"
+      ],
+      "passed": true,
+      "direction": "download",
+      "cut_ms": 1300,
+      "dropped": 35,
+      "open_cut_ms": 0,
+      "open_gap_ms": null,
+      "at_byte": 354452,
+      "resumed_ms": 306.243873,
+      "sha256": "f55446d6f7e6816db16f8dd40b7005bdc8c74e40b6510151fe4131c2a694d60b",
+      "window_probes": 6
+    },
+    {
+      "test": "window",
+      "args": [
+        "--direction",
+        "download",
+        "--cut-ms",
+        "2700"
+      ],
+      "passed": true,
+      "direction": "download",
+      "cut_ms": 2700,
+      "dropped": 64,
+      "open_cut_ms": 0,
+      "open_gap_ms": null,
+      "at_byte": 354452,
+      "resumed_ms": 151.831452,
+      "sha256": "f55446d6f7e6816db16f8dd40b7005bdc8c74e40b6510151fe4131c2a694d60b",
+      "window_probes": 8
+    },
+    {
+      "test": "tls_stall",
+      "args": [
+        "--direction",
+        "download",
+        "--no-cut",
+        "--record-mtu",
+        "4096",
+        "--block-kib",
+        "64",
+        "--seconds",
+        "2"
+      ],
+      "passed": true,
+      "direction": "download",
+      "cut_seconds": 0,
+      "rtt_ms": 30,
+      "connections": 2,
+      "idle_seconds": 0,
+      "block_kib": 64,
+      "record_mtu": 4096,
+      "sender": "server",
+      "dropped_packets": 0,
+      "sha_verified": true,
+      "payload_bytes": 9175040,
+      "max_gap_ms": 52.103407,
+      "gap_start_ms": -106.719576,
+      "retransmits": 0
+    },
+    {
+      "test": "tls_stall",
+      "args": [
+        "--direction",
+        "download",
+        "--rtt-ms",
+        "100"
+      ],
+      "passed": true,
+      "direction": "download",
+      "cut_seconds": 20,
+      "rtt_ms": 100,
+      "connections": 2,
+      "idle_seconds": 0,
+      "block_kib": 1,
+      "record_mtu": 1440,
+      "sender": "server",
+      "dropped_packets": 27,
+      "sha_verified": true,
+      "payload_bytes": 512000,
+      "max_gap_ms": 482.416129,
+      "gap_start_ms": -22.037093,
+      "retransmits": 8
+    },
+    {
+      "test": "path_stall",
+      "args": [
+        "--direction",
+        "download",
+        "--primary",
+        "quic",
+        "--rtt-ms",
+        "100"
+      ],
+      "passed": true,
+      "direction": "download",
+      "cut_seconds": 5,
+      "rtt_ms": 100,
+      "standby_rtt_ms": 150,
+      "primary": "quic",
+      "block_kib": 1,
+      "dropped_packets": 715,
+      "drops": {
+        "down": 715
+      },
+      "received_during_cut": 79872,
+      "sha_verified": true,
+      "payload_bytes": 266240,
+      "max_gap_ms": 321.521019,
+      "gap_start_ms": 12.471405,
+      "bulk": [
+        "quic",
+        "tls",
+        "quic"
+      ],
+      "bulk_return_observed_ms": 3415,
+      "tx_source": "split_tx_bytes",
+      "tx_before": {
+        "quic": 20800,
+        "tls": 0,
+        "gre": 0
+      },
+      "tx_during": {
+        "quic": 0,
+        "tls": 0,
+        "gre": 82160
+      },
+      "tx_after": {
+        "quic": 55120,
+        "tls": 0,
+        "gre": 76960
+      },
+      "retransmits": 5,
+      "path_migrations": 5
+    },
+    {
+      "test": "path_stall",
+      "args": [
+        "--direction",
+        "download",
+        "--primary",
+        "tls",
+        "--rtt-ms",
+        "100"
+      ],
+      "passed": true,
+      "direction": "download",
+      "cut_seconds": 5,
+      "rtt_ms": 100,
+      "standby_rtt_ms": 150,
+      "primary": "tls",
+      "block_kib": 1,
+      "dropped_packets": 108,
+      "drops": {
+        "down": 108
+      },
+      "received_during_cut": 78848,
+      "sha_verified": true,
+      "payload_bytes": 266240,
+      "max_gap_ms": 310.843457,
+      "gap_start_ms": 20.088824,
+      "bulk": [
+        "tls",
+        "gre",
+        "tls"
+      ],
+      "bulk_return_observed_ms": 5046,
+      "tx_source": "split_tx_bytes",
+      "tx_before": {
+        "quic": 0,
+        "tls": 20800,
+        "gre": 0
+      },
+      "tx_during": {
+        "quic": 82160,
+        "tls": 0,
+        "gre": 0
+      },
+      "tx_after": {
+        "quic": 109200,
+        "tls": 22880,
+        "gre": 0
+      },
+      "retransmits": 5,
+      "path_migrations": 5
+    },
+    {
+      "test": "path_stall",
+      "args": [
+        "--primary",
+        "gre",
+        "--rtt-ms",
+        "100",
+        "--block-kib",
+        "256",
+        "--both"
+      ],
+      "passed": true,
+      "direction": "download",
+      "cut_seconds": 5,
+      "rtt_ms": 100,
+      "standby_rtt_ms": 150,
+      "primary": "gre",
+      "block_kib": 256,
+      "dropped_packets": 1246,
+      "drops": {
+        "down": 811,
+        "up": 435
+      },
+      "received_during_cut": 22919362,
+      "sha_verified": true,
+      "payload_bytes": 68157440,
+      "max_gap_ms": 271.309881,
+      "gap_start_ms": 53.810694,
+      "bulk": [
+        "gre",
+        "tls",
+        "gre"
+      ],
+      "bulk_return_observed_ms": 4456,
+      "tx_source": "split_tx_bytes",
+      "tx_before": {
+        "quic": 365768,
+        "tls": 913772,
+        "gre": 4457300
+      },
+      "tx_during": {
+        "quic": 1867962,
+        "tls": 21548748,
+        "gre": 0
+      },
+      "tx_after": {
+        "quic": 1449090,
+        "tls": 12039498,
+        "gre": 20179092
+      },
+      "retransmits": 2219,
+      "path_migrations": 1714
+    },
+    {
+      "test": "path_stall",
+      "args": [
+        "--primary",
+        "gre",
+        "--rtt-ms",
+        "100",
+        "--block-kib",
+        "256",
+        "--both",
+        "--direction",
+        "upload"
+      ],
+      "passed": true,
+      "direction": "upload",
+      "cut_seconds": 5,
+      "rtt_ms": 100,
+      "standby_rtt_ms": 150,
+      "primary": "gre",
+      "block_kib": 256,
+      "dropped_packets": 2162,
+      "drops": {
+        "down": 531,
+        "up": 1631
+      },
+      "received_during_cut": 22940872,
+      "sha_verified": true,
+      "payload_bytes": 68157440,
+      "max_gap_ms": 415.452174,
+      "gap_start_ms": 58.724015,
+      "bulk": [
+        "gre",
+        "quic",
+        "gre"
+      ],
+      "bulk_return_observed_ms": 3491,
+      "tx_source": "split_tx_bytes",
+      "tx_before": {
+        "quic": 0,
+        "tls": 0,
+        "gre": 5154892
+      },
+      "tx_during": {
+        "quic": 11299468,
+        "tls": 11813336,
+        "gre": 0
+      },
+      "tx_after": {
+        "quic": 32778882,
+        "tls": 0,
+        "gre": 729164
+      },
+      "retransmits": 4006,
+      "path_migrations": 4006
+    },
+    {
+      "test": "path_stall",
+      "args": [
+        "--primary",
+        "gre",
+        "--rtt-ms",
+        "100",
+        "--block-kib",
+        "256",
+        "--both"
+      ],
+      "passed": true,
+      "direction": "download",
+      "cut_seconds": 5,
+      "rtt_ms": 100,
+      "standby_rtt_ms": 150,
+      "primary": "gre",
+      "block_kib": 256,
+      "dropped_packets": 2112,
+      "drops": {
+        "down": 1582,
+        "up": 530
+      },
+      "received_during_cut": 18720930,
+      "sha_verified": true,
+      "payload_bytes": 68157440,
+      "max_gap_ms": 509.76818,
+      "gap_start_ms": 1423.624772,
+      "bulk": [
+        "gre",
+        "tls",
+        "gre"
+      ],
+      "bulk_return_observed_ms": 2373,
+      "tx_source": "split_tx_bytes",
+      "tx_before": {
+        "quic": 0,
+        "tls": 0,
+        "gre": 5171367
+      },
+      "tx_during": {
+        "quic": 2853272,
+        "tls": 14773918,
+        "gre": 0
+      },
+      "tx_after": {
+        "quic": 8090528,
+        "tls": 7610062,
+        "gre": 29630058
+      },
+      "retransmits": 8044,
+      "path_migrations": 6975
+    },
+    {
+      "test": "path_stall",
+      "args": [
+        "--primary",
+        "gre",
+        "--rtt-ms",
+        "100",
+        "--block-kib",
+        "256",
+        "--direction",
+        "upload"
+      ],
+      "passed": true,
+      "direction": "upload",
+      "cut_seconds": 5,
+      "rtt_ms": 100,
+      "standby_rtt_ms": 150,
+      "primary": "gre",
+      "block_kib": 256,
+      "dropped_packets": 1415,
+      "drops": {
+        "up": 1415
+      },
+      "received_during_cut": 23632234,
+      "sha_verified": true,
+      "payload_bytes": 68157440,
+      "max_gap_ms": 272.841636,
+      "gap_start_ms": 53.969499,
+      "bulk": [
+        "gre",
+        "quic",
+        "gre"
+      ],
+      "bulk_return_observed_ms": 6452,
+      "tx_source": "split_tx_bytes",
+      "tx_before": {
+        "quic": 0,
+        "tls": 0,
+        "gre": 5173586
+      },
+      "tx_during": {
+        "quic": 2046452,
+        "tls": 21586926,
+        "gre": 0
+      },
+      "tx_after": {
+        "quic": 0,
+        "tls": 31393510,
+        "gre": 1636542
+      },
+      "retransmits": 2426,
+      "path_migrations": 2426
+    },
+    {
+      "test": "path_stall",
+      "args": [
+        "--primary",
+        "gre",
+        "--rtt-ms",
+        "100",
+        "--block-kib",
+        "256"
+      ],
+      "passed": true,
+      "direction": "download",
+      "cut_seconds": 5,
+      "rtt_ms": 100,
+      "standby_rtt_ms": 150,
+      "primary": "gre",
+      "block_kib": 256,
+      "dropped_packets": 1404,
+      "drops": {
+        "down": 1404
+      },
+      "received_during_cut": 23345036,
+      "sha_verified": true,
+      "payload_bytes": 68157440,
+      "max_gap_ms": 391.657559,
+      "gap_start_ms": 1110.209504,
+      "bulk": [
+        "gre",
+        "tls",
+        "gre"
+      ],
+      "bulk_return_observed_ms": 3903,
+      "tx_source": "split_tx_bytes",
+      "tx_before": {
+        "quic": 0,
+        "tls": 0,
+        "gre": 5179338
+      },
+      "tx_during": {
+        "quic": 582408,
+        "tls": 22655180,
+        "gre": 0
+      },
+      "tx_after": {
+        "quic": 280922,
+        "tls": 18782104,
+        "gre": 15455984
+      },
+      "retransmits": 2150,
+      "path_migrations": 1868
+    },
+    {
+      "test": "path_stall",
+      "args": [
+        "--primary",
+        "gre",
+        "--rtt-ms",
+        "100",
+        "--block-kib",
+        "256",
+        "--both",
+        "--direction",
+        "upload"
+      ],
+      "passed": true,
+      "direction": "upload",
+      "cut_seconds": 5,
+      "rtt_ms": 100,
+      "standby_rtt_ms": 150,
+      "primary": "gre",
+      "block_kib": 256,
+      "dropped_packets": 939,
+      "drops": {
+        "down": 309,
+        "up": 630
+      },
+      "received_during_cut": 16151008,
+      "sha_verified": true,
+      "payload_bytes": 68157440,
+      "max_gap_ms": 123.327236,
+      "gap_start_ms": -1325.073122,
+      "bulk": [
+        "gre",
+        "quic",
+        "gre"
+      ],
+      "bulk_return_observed_ms": 3487,
+      "tx_source": "split_tx_bytes",
+      "tx_before": {
+        "quic": 814412,
+        "tls": 1452640,
+        "gre": 4378020
+      },
+      "tx_during": {
+        "quic": 65222,
+        "tls": 15773280,
+        "gre": 0
+      },
+      "tx_after": {
+        "quic": 145238,
+        "tls": 6804616,
+        "gre": 30636968
+      },
+      "retransmits": 2724,
+      "path_migrations": 1689
+    }
+  ],
+  "environment": "Linux ARM64, isolated network and mount namespaces, netem 100 Mbit/s, one TCP connection per trial.",
+  "method": "test_recovery.py --full plus six loaded GRE trials. The GRE series used a second independent topology on the same VM.",
+  "metric_notes": {
+    "max_gap_ms": "Longest interval between application reads, including the cut and recovery.",
+    "gap_start_ms": "Start of that interval relative to the beginning of the cut or control period.",
+    "resumed_ms": "From restoration of the return path to the first byte beyond the previously full window.",
+    "open_gap_ms": "From restoration of the outbound path to the observation of the TCP accept at the origin.",
+    "bulk_return_observed_ms": "Observed via 500 ms snapshots after lifting the cut. Separate from the application pause.",
+    "window": "8 MiB over QUIC, RTT 30 ms, 256 KiB stream window. Matching SHA-256 digests verified at both endpoints."
+  }
+}

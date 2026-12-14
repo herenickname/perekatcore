@@ -1,5 +1,5 @@
-use crate::bittorrent::egress::Worker as BitTorrentWorker;
 use crate::binding::Binding;
+use crate::bittorrent::egress::Worker as BitTorrentWorker;
 use crate::config::{Config, NetworkPath, RebindDecision, Role, Transport};
 use crate::edge6;
 use crate::fec::{self, Scope};
@@ -17,14 +17,14 @@ use perekat_linux_io::{
 use perekat_path_policy::{
     Config as PolicyConfig, Delivery, PathId, PathKey, Policy, Route, TrafficClass,
 };
-use perekat_secure_link::{wire_kind, ClientHandshake, Identity, ServerHandshake, Session, WireKind};
+use perekat_secure_link::{
+    wire_kind, ClientHandshake, Identity, ServerHandshake, Session, WireKind,
+};
 use serde::Serialize;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -150,7 +150,12 @@ impl CarrierLink {
         true
     }
 
-    fn send_flow(&self, ring: &RingEndpoint, flow_hash: Option<u64>, bytes: &[u8]) -> io::Result<()> {
+    fn send_flow(
+        &self,
+        ring: &RingEndpoint,
+        flow_hash: Option<u64>,
+        bytes: &[u8],
+    ) -> io::Result<()> {
         match self {
             Self::Tls(link) => link.send_flow(ring, flow_hash, bytes),
             Self::Quic(link) => link.send(ring, bytes),
@@ -175,6 +180,10 @@ impl CarrierLink {
 struct PathSocket {
     inner_tx: u64,
     inner_rx: u64,
+    // Split-TCP data on the actual transport, including frame headers and retries.
+    split_tx_bytes: u64,
+    split_rx_bytes: u64,
+    rebinds: u64,
     carrier: Option<CarrierLink>,
     socket: PathIo,
     overhead: u16,
@@ -287,8 +296,15 @@ struct Counters {
     udp_segment_short: u64,
 }
 
-// Staged records exist only while draining an already-readable TUN. A partial
-// batch is always flushed before returning to poll or sending realtime traffic.
+fn is_split_data(kind: u8) -> bool {
+    matches!(
+        kind,
+        crate::stream_wire::MP_DATA | crate::stream_wire::MP_DATA_FIN
+    )
+}
+
+// TUN, parity and Split-TCP records share slots. A partial batch is always
+// flushed before returning to poll or sending realtime traffic.
 struct TxBatch {
     offload_safe: bool,
     udp_flow: [Option<crate::probe_repair::UdpFlow>; perekat_linux_io::TX_BATCH],
@@ -299,6 +315,7 @@ struct TxBatch {
     parity: [Option<ParityKind>; perekat_linux_io::TX_BATCH],
     arq_data: [bool; perekat_linux_io::TX_BATCH],
     pressure_bits: u32,
+    split_data_bits: u32,
     bulk_load: [u16; perekat_linux_io::TX_BATCH],
     replay_flow: [Option<crate::migration::Flow>; perekat_linux_io::TX_BATCH],
     count: usize,
@@ -316,6 +333,7 @@ impl TxBatch {
             parity: [None; perekat_linux_io::TX_BATCH],
             arq_data: [false; perekat_linux_io::TX_BATCH],
             pressure_bits: 0,
+            split_data_bits: 0,
             bulk_load: [0; perekat_linux_io::TX_BATCH],
             replay_flow: [None; perekat_linux_io::TX_BATCH],
             count: 0,
@@ -494,6 +512,9 @@ struct Engine {
     migration: Option<crate::migration::Migration>,
     gro: Option<InboundGro>,
     cfg: Config,
+    dashboard: Option<crate::dashboard::Dashboard>,
+    stats_writer: Option<crate::stats_writer::StatsWriter>,
+    dns: Option<perekat_dns::DnsForwarder>,
     split_tcp: Option<SplitTcpRuntime>,
     bittorrent: Option<BitTorrentWorker>,
     // Drop forwarding state while the owned TUN still exists.
@@ -510,6 +531,7 @@ struct Engine {
     session: Option<Session>,
     prev_session: Option<(Session, Instant)>,
     policy: Policy,
+    reachability: crate::reachability::Monitor,
     generation: u64,
     last_key: Instant,
     rekey_requested: bool,
@@ -534,7 +556,9 @@ fn open_path_socket(
     cfg: &Config,
     path: &NetworkPath,
     identity: &Identity,
-    gre_bindings: Option<&mut std::collections::HashSet<(std::net::Ipv4Addr, std::net::Ipv4Addr, u32)>>,
+    gre_bindings: Option<
+        &mut std::collections::HashSet<(std::net::Ipv4Addr, std::net::Ipv4Addr, u32)>,
+    >,
 ) -> Result<PathSocket> {
     let physical_ifindex = match path.ifindex {
         Some(i) => Some(i),
@@ -607,8 +631,8 @@ fn open_path_socket(
                 )
                 .into());
             };
-            let index = physical_ifindex
-                .ok_or_else(|| io::Error::from(io::ErrorKind::AddrNotAvailable))?;
+            let index =
+                physical_ifindex.ok_or_else(|| io::Error::from(io::ErrorKind::AddrNotAvailable))?;
             if let Some(seen) = gre_bindings {
                 if !seen.insert((*local.ip(), remote, index)) {
                     return Err(io::Error::new(
@@ -619,13 +643,8 @@ fn open_path_socket(
                 }
             }
             let key = cfg.gre_secret(path, identity)?;
-            let gre = GreSocket::bind_sealed(
-                *local.ip(),
-                remote,
-                index,
-                &key,
-                cfg.role == Role::Client,
-            )?;
+            let gre =
+                GreSocket::bind_sealed(*local.ip(), remote, index, &key, cfg.role == Role::Client)?;
             let buffers = gre.buffers();
             (None, PathIo::Gre(gre), path.peer, path.local, buffers)
         }
@@ -633,6 +652,9 @@ fn open_path_socket(
     Ok(PathSocket {
         inner_tx: 0,
         inner_rx: 0,
+        split_tx_bytes: 0,
+        split_rx_bytes: 0,
+        rebinds: 0,
         carrier,
         local,
         segment_retry: None,
@@ -657,6 +679,11 @@ fn open_path_socket(
 
 fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
     let peer_key = cfg.key()?;
+    let stats_writer = cfg.stats_file.as_ref().and_then(|path| {
+        crate::stats_writer::StatsWriter::start(path.clone(), cfg.stats_inputs())
+            .inspect_err(|err| eprintln!("cannot start stats_file worker: {err}"))
+            .ok()
+    });
     let responder = if cfg.role == Role::Server {
         Some(ServerHandshake::new(&identity, peer_key)?)
     } else {
@@ -677,7 +704,12 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
     let mut policy = Policy::new(policy_config, 1)?;
     let mut gre_bindings = std::collections::HashSet::new();
     for (i, path) in cfg.paths.iter().enumerate() {
-        sockets.push(open_path_socket(&cfg, path, &identity, Some(&mut gre_bindings))?);
+        sockets.push(open_path_socket(
+            &cfg,
+            path,
+            &identity,
+            Some(&mut gre_bindings),
+        )?);
         let delivery = match path.transport {
             Transport::Udp | Transport::Gre | Transport::Quic => Delivery::Datagram,
             Transport::Tls => Delivery::OrderedStream,
@@ -769,6 +801,9 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
         arq,
         fec,
         cfg,
+        dashboard: None,
+        stats_writer,
+        dns: None,
         routing,
         split_tcp,
         bittorrent,
@@ -788,6 +823,7 @@ fn new_engine(cfg: Config, identity: Identity) -> Result<Engine> {
         session: None,
         prev_session: None,
         policy,
+        reachability: Default::default(),
         generation: 1,
         last_key: now,
         rekey_requested: false,
@@ -860,7 +896,12 @@ impl PathSocket {
     fn send_to(&self, bytes: &[u8], peer: SocketAddr) -> io::Result<()> {
         self.send_to_flow(bytes, peer, None)
     }
-    fn send_to_flow(&self, bytes: &[u8], peer: SocketAddr, flow_hash: Option<u64>) -> io::Result<()> {
+    fn send_to_flow(
+        &self,
+        bytes: &[u8],
+        peer: SocketAddr,
+        flow_hash: Option<u64>,
+    ) -> io::Result<()> {
         if let Some(carrier) = &self.carrier {
             if self.binding.remote() != Some(peer) {
                 return Err(io::ErrorKind::InvalidInput.into());
@@ -1332,10 +1373,19 @@ impl Engine {
         let Some(carrier) = self.sockets[id].carrier.as_mut() else {
             return Ok(());
         };
+        if let CarrierLink::Tls(tls) = &mut *carrier {
+            if let Some(slot) = tls.carrier.take_recovery_probe() {
+                tls.probe_slot = slot;
+                self.next_probe = now;
+            }
+        }
         if !carrier.update_generation() {
             return Ok(());
         }
-        let key = self.policy.key(id as PathId).ok_or("missing wrapped carrier path")?;
+        let key = self
+            .policy
+            .key(id as PathId)
+            .ok_or("missing wrapped carrier path")?;
         self.policy.hard_down(key)?;
         let path = &mut self.sockets[id];
         path.receipts = Receipts::default();
@@ -1394,6 +1444,9 @@ impl Engine {
         Ok(())
     }
     fn tick(&mut self, now: Instant, plain: &mut [u8], wire: &mut [u8]) -> Result<()> {
+        if self.reachability.tick(now) {
+            self.next_stats = now;
+        }
         if self
             .prev_session
             .as_ref()
@@ -1406,7 +1459,8 @@ impl Engine {
             self.sync_carrier(id, now)?;
             if let Some(limit) = self.sockets[id].quic_outer_limit() {
                 if let Some(key) = self.policy.key(id as PathId) {
-                    if let Some(route) = self.policy.route(key, now).filter(|r| r.outer_l3 > limit) {
+                    if let Some(route) = self.policy.route(key, now).filter(|r| r.outer_l3 > limit)
+                    {
                         self.policy.too_large(key, route.outer_l3, now)?;
                     }
                 }
@@ -1422,6 +1476,23 @@ impl Engine {
             self.sync_gre_peers(now)?;
             self.next_probe = now + PROBE_INTERVAL;
             self.policy.expire(now);
+            // An OPEN lost during the blackout is visible only to the client.
+            // Let the server accept a replacement before learning that stream.
+            let recovering = self.reachability.recovery_window(now)
+                && (self.cfg.role == Role::Server
+                    || self
+                        .split_tcp
+                        .as_ref()
+                        .is_some_and(|st| st.stats_cached.active_streams > 0));
+            for &id in &self.carrier_ids {
+                let path = &self.sockets[id];
+                let active = recovering && !path.link_down;
+                match &path.carrier {
+                    Some(CarrierLink::Tls(link)) => link.carrier.set_recovering(active),
+                    Some(CarrierLink::Quic(link)) => link.set_recovering(active),
+                    None => {}
+                }
+            }
             if self.session.is_some() {
                 for id in 0..self.sockets.len() {
                     if self.sockets[id].link_down || self.sockets[id].binding.remote().is_none() {
@@ -1461,7 +1532,11 @@ impl Engine {
                             self.address(false).vip,
                         );
                     }
-                    if let Some(f) = self.fec.as_mut().filter(|_| self.sockets[id].carrier.is_none()) {
+                    if let Some(f) = self
+                        .fec
+                        .as_mut()
+                        .filter(|_| self.sockets[id].carrier.is_none())
+                    {
                         plain[FEC_CAP_OFFSET..FEC_CAP_OFFSET + 4]
                             .copy_from_slice(fec_budget::CAPABILITY);
                         let scope = Scope {
@@ -1508,7 +1583,20 @@ impl Engine {
                     };
                     plain[1..17].copy_from_slice(&token);
                     plain[17..19].copy_from_slice(&size.to_be_bytes());
-                    if self.transmit(id, &plain[..len], wire, now) {
+                    // A pooled TLS path needs delivery evidence on every member,
+                    // including a quiet standby. Rotate only the existing probes.
+                    let sent = if let Some(CarrierLink::Tls(link)) = &mut self.sockets[id].carrier {
+                        let slot = link.probe_slot;
+                        link.probe_slot = slot.wrapping_add(1);
+                        self.seal_payload(id, &plain[..len], wire, now)
+                            .and_then(|n| {
+                                self.submit_wire_flow(id, len, wire, n, now, None, Some(slot))
+                            })
+                            .is_some()
+                    } else {
+                        self.transmit(id, &plain[..len], wire, now)
+                    };
+                    if sent {
                         if embedded.0 > 0 {
                             self.counters.repair_probes_sent += 1;
                             self.counters.repair_embedded_records += embedded.0;
@@ -1559,13 +1647,17 @@ impl Engine {
         self.sync_split_tcp(now);
         if now >= self.next_stats {
             self.next_stats = now + Duration::from_millis(500);
-            if self.bittorrent.as_ref().is_some_and(BitTorrentWorker::finished) {
+            if self
+                .bittorrent
+                .as_ref()
+                .is_some_and(BitTorrentWorker::finished)
+            {
                 match BitTorrentWorker::start(&self.cfg, self.bittorrent.as_ref()) {
                     Ok(worker) => self.bittorrent = worker,
                     Err(err) => eprintln!("retrying BitTorrent egress: {err}"),
                 }
             }
-            self.write_stats(now, true)?;
+            self.publish_stats(now, true);
         }
         Ok(())
     }
@@ -1576,7 +1668,10 @@ impl Engine {
         }
         let count = self.sockets.len().min(perekat_path_policy::MAX_PATHS);
         let session_ready = self.session.is_some();
-        let primary_id = self.policy.select(TrafficClass::Bulk, now).map(|r| r.key.id);
+        let primary_id = self
+            .policy
+            .select(TrafficClass::Bulk, now)
+            .map(|r| r.key.id);
         let mut any_healthy = false;
         let mut snaps = [crate::split_tcp::PathSnapshot {
             state: 0,
@@ -1592,7 +1687,7 @@ impl Engine {
             let key = self.policy.key(id as PathId);
             let usable = key.and_then(|k| self.usable_route(k, now));
             let fallback = (!link_down && remote_ready)
-                .then(|| key.and_then(|k| self.policy.route(k, now)))
+                .then(|| key.and_then(|k| self.policy.split_fallback_route(k, now)))
                 .flatten();
             let route = usable.or(fallback);
             let state = if session_ready && !link_down && remote_ready && usable.is_some() {
@@ -1618,14 +1713,24 @@ impl Engine {
                 latency_cost_us: key
                     .and_then(|k| self.policy.path_cost_us(k, now))
                     .map_or(srtt_us, |us| us.min(u64::from(u32::MAX)) as u32),
-                tx_depth: self.sockets[id].tx_depth() as u32,
+                tx_depth: (self.sockets[id].tx_depth()
+                    + match &self.sockets[id].carrier {
+                        Some(CarrierLink::Quic(link)) => link.queued_frames(),
+                        _ => 0,
+                    }) as u32,
                 is_stream: self.cfg.paths[id].transport == Transport::Tls,
             };
         }
         if let Some(st) = self.split_tcp.as_mut() {
             for (id, snap) in snaps[..count].iter().enumerate() {
                 st.shared_paths.update(id, *snap);
-                st.shared_paths.set_local_ip(id, self.cfg.paths[id].local.ip());
+                st.shared_paths
+                    .set_local_ip(id, self.cfg.paths[id].local.ip());
+                if let Some(CarrierLink::Tls(link)) = &self.sockets[id].carrier {
+                    if link.carrier.take_repair_request() {
+                        st.shared_paths.request_pool_repair(id);
+                    }
+                }
             }
             st.shared_paths.set_summary(primary_id);
             st.nft.sync(any_healthy, now);
@@ -1652,7 +1757,9 @@ impl Engine {
                 return None;
             }
             let key = self.policy.key(id as PathId)?;
-            self.policy.route(key, now).filter(|r| r.sufficient(len))
+            self.policy
+                .split_fallback_route(key, now)
+                .filter(|r| r.sufficient(len))
         };
         usable(req_id)
             .or_else(|| (0..self.sockets.len()).find_map(usable))
@@ -1685,11 +1792,7 @@ impl Engine {
             }
             for frame in split_rx.drain(..) {
                 let len = frame.data.len();
-                let first = frame.data.first().copied().unwrap_or(0);
-                let is_data = matches!(
-                    first,
-                    crate::stream_wire::MP_DATA | crate::stream_wire::MP_DATA_FIN
-                );
+                let is_data = frame.data.first().copied().is_some_and(is_split_data);
                 let route_opt = self.pick_split_tcp_route(frame.generation as usize, len, now);
                 if let (Some(route), true) = (route_opt, self.session.is_some()) {
                     let id = usize::from(route.key.id);
@@ -1730,6 +1833,7 @@ impl Engine {
                             batch.flow_hash[slot] = None;
                             batch.replay_flow[slot] = None;
                             batch.arq_data[slot] = false;
+                            batch.split_data_bits |= 1 << slot;
                             batch.bulk_load[slot] = len.min(usize::from(u16::MAX)) as u16;
                             batch.lengths[slot] = n;
                             batch.count += 1;
@@ -1744,6 +1848,7 @@ impl Engine {
                         {
                             self.counters.inner_bytes_sent += len as u64;
                             self.sockets[id].inner_tx += len as u64;
+                            self.sockets[id].split_tx_bytes += len as u64;
                             self.sockets[id]
                                 .receipts
                                 .forwarded_bulk(len.min(usize::from(u16::MAX)) as u16);
@@ -2145,7 +2250,9 @@ impl Engine {
                     ..
                 }) = self.pending.as_mut()
                 {
-                    if (!has_carrier || (bytes.len() == 1 + perekat_secure_link::DATA_OVERHEAD && bytes[..2] == [0, 0]))
+                    if (!has_carrier
+                        || (bytes.len() == 1 + perekat_secure_link::DATA_OVERHEAD
+                            && bytes[..2] == [0, 0]))
                         && s.open(bytes, plain).is_ok_and(|n| plain[..n] == [READY])
                     {
                         if let Some(Attempt {
@@ -2161,7 +2268,8 @@ impl Engine {
                 let mut from_prev_session = false;
                 let n = if has_carrier {
                     // Noise-sealed READY / READY_REQUEST fallback during handshake/rekey
-                    if bytes.len() == 1 + perekat_secure_link::DATA_OVERHEAD && bytes[..2] == [0, 0] {
+                    if bytes.len() == 1 + perekat_secure_link::DATA_OVERHEAD && bytes[..2] == [0, 0]
+                    {
                         if let Some(s) = self.session.as_mut() {
                             if let Ok(n) = s.open(bytes, plain) {
                                 if self.cfg.role == Role::Server && plain[..n] == [READY_REQUEST] {
@@ -2171,7 +2279,10 @@ impl Engine {
                         }
                         return Ok(());
                     }
-                    if self.session.is_none() || bytes.is_empty() || edge6::SAVED + bytes.len() > plain.len() {
+                    if self.session.is_none()
+                        || bytes.is_empty()
+                        || edge6::SAVED + bytes.len() > plain.len()
+                    {
                         return Ok(());
                     }
                     plain[edge6::SAVED..edge6::SAVED + bytes.len()].copy_from_slice(bytes);
@@ -2346,8 +2457,10 @@ impl Engine {
                                     None
                                 };
                             }
-                            if let Some(f) =
-                                self.fec.as_mut().filter(|_| self.sockets[id].carrier.is_none())
+                            if let Some(f) = self
+                                .fec
+                                .as_mut()
+                                .filter(|_| self.sockets[id].carrier.is_none())
                             {
                                 let budget = &mut f.budgets[id];
                                 let pn = u32::from_be_bytes(
@@ -2463,6 +2576,9 @@ impl Engine {
                         let size = u16::from_be_bytes([p[17], p[18]]);
                         if let Some(key) = self.policy.key(id as PathId) {
                             if self.policy.ack_probe(key, token, size, now).is_ok() {
+                                if self.reachability.acknowledge(key.id, now) {
+                                    self.next_stats = now;
+                                }
                                 self.counters.probe_replies += 1;
                                 if matches!(p[0], compact::FAST_ACK | edge6::ACK)
                                     && self.cfg.traffic.compact_mtu.unwrap_or(true)
@@ -2499,6 +2615,9 @@ impl Engine {
                         let token: [u8; 16] = p[2..18].try_into().expect("fixed probe token");
                         let size = u16::from_be_bytes([p[18], p[19]]);
                         if let Ok(orig_key) = self.policy.ack_probe_cross(token, size, now) {
+                            if self.reachability.acknowledge(orig_key.id, now) {
+                                self.next_stats = now;
+                            }
                             self.counters.probe_replies += 1;
                             self.counters.cross_probe_acks_matched += 1;
                             let orig_id = usize::from(orig_key.id);
@@ -2752,7 +2871,11 @@ impl Engine {
                             }
                             // Admitted GRO members cannot carry SACK options. The FEC
                             // observer ignores unmarked ordinary data without SACK.
-                            if !from_prev_session && !marked && self.gro.is_some() && self.stage_gro(id, src, p) {
+                            if !from_prev_session
+                                && !marked
+                                && self.gro.is_some()
+                                && self.stage_gro(id, src, p)
+                            {
                                 return Ok(());
                             }
                             if !from_prev_session && !has_carrier && self.fec.is_some() {
@@ -2792,6 +2915,9 @@ impl Engine {
                             if st.ring.send(id as u64, p).is_ok() {
                                 self.counters.inner_bytes_received += n as u64;
                                 self.sockets[id].delivered_inner(n);
+                                if is_split_data(b) {
+                                    self.sockets[id].split_rx_bytes += n as u64;
+                                }
                             }
                         }
                     }
@@ -2802,7 +2928,13 @@ impl Engine {
         Ok(())
     }
 
-    fn record_open_error(&mut self, id: usize, src: SocketAddr, bytes: &[u8], reason: perekat_secure_link::Error) {
+    fn record_open_error(
+        &mut self,
+        id: usize,
+        src: SocketAddr,
+        bytes: &[u8],
+        reason: perekat_secure_link::Error,
+    ) {
         self.counters.auth_or_replay_drops += 1;
         match reason {
             perekat_secure_link::Error::Replay => {
@@ -3117,8 +3249,8 @@ impl Engine {
                 h.rejected += 1;
                 return;
             }
-            self.fec.as_mut().unwrap().claimed[missing as usize % perekat_secure_link::FEC_HISTORY] =
-                missing;
+            self.fec.as_mut().unwrap().claimed
+                [missing as usize % perekat_secure_link::FEC_HISTORY] = missing;
             h.offers += 1;
             rx.receive_kind(origin, stamp, data, now, true, |s, ip, repair| {
                 self.inject_arq(s, ip, repair)
@@ -3392,7 +3524,8 @@ impl Engine {
                 .or_else(|| {
                     (0..self.sockets.len())
                         .filter(|&id| {
-                            !self.sockets[id].link_down && self.sockets[id].binding.remote().is_some()
+                            !self.sockets[id].link_down
+                                && self.sockets[id].binding.remote().is_some()
                         })
                         .filter_map(|id| self.policy.key(id as PathId))
                         .filter_map(|key| self.policy.route(key, now))
@@ -3449,6 +3582,7 @@ impl Engine {
         };
         let count = std::mem::take(&mut batch.count);
         let pressure_bits = std::mem::take(&mut batch.pressure_bits);
+        let split_data_bits = std::mem::take(&mut batch.split_data_bits);
         let offload_safe = std::mem::replace(&mut batch.offload_safe, true);
         let id = usize::from(key.id);
         let records: [&[u8]; perekat_linux_io::TX_BATCH] =
@@ -3590,6 +3724,9 @@ impl Engine {
                 let sent_inner = (inner_len + usize::from(batch.compacted[i])) as u64;
                 self.counters.inner_bytes_sent += sent_inner;
                 self.sockets[id].inner_tx += sent_inner;
+                if split_data_bits & (1 << i) != 0 {
+                    self.sockets[id].split_tx_bytes += sent_inner;
+                }
                 self.counters.bulk_sent += 1;
             }
         }
@@ -3741,7 +3878,8 @@ impl Engine {
                 .binding
                 .remote()
                 .map(|addr| (route.key, addr));
-            if batches[id].count != 0 && (batches[id].path != path || class == TrafficClass::Realtime)
+            if batches[id].count != 0
+                && (batches[id].path != path || class == TrafficClass::Realtime)
             {
                 self.flush_batch(&mut batches[id], now);
                 // Keep the validated route snapshot unless a flush could have
@@ -3890,7 +4028,9 @@ impl Engine {
         }
         let wire_len = self
             .seal_admitted_tun_data(admission, bytes, out)
-            .and_then(|n| self.submit_wire_flow(id, bytes.len(), out, n, now, dscp, Some(flow_hash)));
+            .and_then(|n| {
+                self.submit_wire_flow(id, bytes.len(), out, n, now, dscp, Some(flow_hash))
+            });
         let sent = wire_len.is_some();
         if combined {
             bytes[0] = arq::DATA;
@@ -4006,8 +4146,8 @@ impl Engine {
                             )
                         };
                         if let Some((n, dual)) = repair {
-                            let ip_udp =
-                                usize::from(self.sockets[id].overhead) - perekat_secure_link::DATA_OVERHEAD;
+                            let ip_udp = usize::from(self.sockets[id].overhead)
+                                - perekat_secure_link::DATA_OVERHEAD;
                             if let Some(wire) =
                                 self.transmit_len(id, &parity_buf.p[..n], out, now, None)
                             {
@@ -4128,6 +4268,13 @@ impl Engine {
                                 self.cfg.paths[i].name, iface, old_ip, new_ip, effective_up
                             );
                             fresh.link_down = !effective_up;
+                            // Traffic totals belong to the configured path. The
+                            // replacement socket starts with new delivery proofs.
+                            fresh.inner_tx = self.sockets[i].inner_tx;
+                            fresh.inner_rx = self.sockets[i].inner_rx;
+                            fresh.split_tx_bytes = self.sockets[i].split_tx_bytes;
+                            fresh.split_rx_bytes = self.sockets[i].split_rx_bytes;
+                            fresh.rebinds = self.sockets[i].rebinds.saturating_add(1);
                             self.sockets[i] = fresh;
                             if let Some(f) = &mut self.fec {
                                 f.tx.forget(i as PathId);
@@ -4164,10 +4311,8 @@ impl Engine {
                 RebindDecision::RecoverUp => {
                     self.sockets[i].link_down = false;
                     let key = self.policy.key(i as PathId).unwrap();
-                    self.policy.reset_path(
-                        key,
-                        self.cfg.paths[i].policy_ceiling(self.cfg.overhead()),
-                    )?;
+                    self.policy
+                        .reset_path(key, self.cfg.paths[i].policy_ceiling(self.cfg.overhead()))?;
                     self.next_probe = now;
                 }
                 RebindDecision::Unchanged => {}
@@ -4275,9 +4420,9 @@ impl Engine {
         self.refresh_mtu(now)?;
         Ok(rebound)
     }
-    fn write_stats(&mut self, now: Instant, running: bool) -> Result<()> {
-        if self.cfg.stats_file.is_none() {
-            return Ok(());
+    fn publish_stats(&mut self, now: Instant, running: bool) {
+        if self.stats_writer.is_none() && self.dashboard.is_none() {
+            return;
         }
         if let Some(st) = self.split_tcp.as_mut() {
             st.stats_cached = st.worker.stats();
@@ -4310,6 +4455,14 @@ impl Engine {
             let detail = tls.as_ref().map(|z| serde_json::json!({
                 "online": z.online,
                 "generation": z.generation,
+                "sockets": z.sockets.iter().enumerate().map(|(id, slot)| serde_json::json!({
+                    "id": id, "online": slot.online, "generation": slot.generation,
+                    "rtt_us": slot.rtt_us, "unacked": slot.unacked, "ack_wait_ms": slot.ack_wait_ms,
+                    "not_sent_bytes": slot.not_sent_bytes, "deferred": slot.deferred,
+                    "stalled": slot.stalled(), "stalls": slot.stalls,
+                    "last_stall_ms": slot.last_stall_ms, "last_recovery_ms": slot.last_recovery_ms,
+                    "tx_bytes": slot.tx_bytes, "rx_bytes": slot.rx_bytes,
+                })).collect::<Vec<_>>(),
                 "tx_records": z.tx_records,
                 "tx_batches": z.tx_batches,
                 "max_tx_batch": z.max_tx_batch,
@@ -4324,11 +4477,17 @@ impl Engine {
                 "io_disconnects": z.io_disconnects,
                 "rx_idle_disconnects": z.rx_idle_disconnects,
                 "connect_attempts": z.connect_attempts,
+                "slow_connects": z.slow_connects,
+                "connect_timeouts": z.connect_timeouts,
+                "syn_hedge": self.cfg.paths[i].tls.as_ref().is_some_and(|tls| tls.syn_hedge),
+                "syn_hedges": z.syn_hedges,
+                "syn_hedge_wins": z.syn_hedge_wins,
                 "negotiated_alpn": z.negotiated_alpn
             }));
             serde_json::json!({"id":i,"name":self.cfg.paths[i].name,"transport":match self.cfg.paths[i].transport {Transport::Udp=>"udp", Transport::Tls=>"tls",Transport::Gre=>"gre",Transport::Quic=>"quic"},
                 "transport_ready":online.map_or(r.is_some() && !s.link_down, |state|state.0),"transport_generation":online.map(|state|state.1),
-                "inner_tx_bytes":s.inner_tx,"inner_rx_bytes":s.inner_rx,"parallel_tcp_eligible":self.cfg.traffic.multipath_tcp && self.parallel_route(i,now).is_some(),
+                "rebinds":s.rebinds,"inner_tx_bytes":s.inner_tx,"inner_rx_bytes":s.inner_rx,"parallel_tcp_eligible":self.cfg.traffic.multipath_tcp && self.parallel_route(i,now).is_some(),
+                "split_tx_bytes":s.split_tx_bytes,"split_rx_bytes":s.split_rx_bytes,
                 "carrier_local":wan_local,"carrier_peer":wan_peer,"tls":detail,"quic":quic,"record_mtu":tls.as_ref().and_then(|_|r.map(|v|v.inner_mtu)),"inner_mtu":r.map(|v|v.inner_mtu),
                 "outer_mtu":r.filter(|_|tls.is_none()).map(|v|v.outer_l3),"compact_tx":r.is_some_and(|v|self.can_compact(v.key,usize::from(v.inner_mtu),now)),"logical_inner_mtu":r.map(|v|self.logical_mtu(v,now)),"compact6_tx":r.is_some_and(|v|self.savings(v.key,usize::from(v.inner_mtu),now)==edge6::SAVED),"recv_buffer":s.recv_buffer,"send_buffer":s.send_buffer,"link_down":s.link_down,"local_health_sends":&s.health_sends.stats,"peer_endpoint":wan_peer,"hybrid_peer":s.hybrid_peer.is_some() && s.hybrid_peer==self.policy.key(i as PathId),"arq_peer":s.arq_peer.is_some() && s.arq_peer==self.policy.key(i as PathId),"dual_fec_peer":s.dual_fec_peer.is_some() && s.dual_fec_peer==self.policy.key(i as PathId),"fec_peer":s.fec_peer.is_some() && s.fec_peer == self.policy.key(i as PathId),"fast_roaming_peer":s.health_peer.is_some() && s.health_peer==self.policy.key(i as PathId),
                 "srtt_us":self.policy.key(i as PathId).and_then(|k|self.policy.path_stats(k,now)).and_then(|s|s.srtt).map(|d|d.as_micros() as u64),
@@ -4340,36 +4499,39 @@ impl Engine {
             "originals_sent":a.originals_sent,"original_outer_bytes_sent":a.original_outer_bytes_sent,
             "retry_outer_bytes_sent":a.retry_outer_bytes_sent,"report_outer_bytes_sent":a.report_outer_bytes_sent}));
         let tun_gso=self.tun.gso_stats().map(|s|serde_json::json!({"read_calls":s.read_calls,"ignored_ipv6":s.ignored_ipv6,"records":s.records,"aggregates":s.aggregates,"segments":s.segments,"ordinary":s.ordinary,"partial_completed":s.partial_completed,"partial_noncanonical":s.partial_noncanonical,"transport_checksums":s.partial_completed+s.segments,"ipv4_checksums":s.segments,"rejected":s.rejected}));
-        let tcp_affinities = self.cfg.traffic.flow_affinity_receipts
+        let tcp_affinities = self
+            .cfg
+            .traffic
+            .flow_affinity_receipts
             .then(|| self.flow_affinity.receipts(now).collect::<Vec<_>>());
-        let value = serde_json::json!({"dns_listen":self.cfg.dns.as_ref().map(|d|d.listen),"socks_direct":self.cfg.socks.as_ref().and_then(|s|s.direct),"socks_tunnel":self.cfg.socks.as_ref().and_then(|s|s.tunnel),"policy_table":self.routing.as_ref().map(|_|perekat_gateway::policy_table(&self.cfg.tun.name)),"tcp_affinities":tcp_affinities,"bittorrent":self.bittorrent.as_ref().map(BitTorrentWorker::stats),"split_tcp":self.split_tcp.as_ref().map(|s|&s.stats_cached),"pressure_copy":self.pressure.stats,"migration":self.migration.as_ref().map(|m|&m.stats),"arq":arq,"tun_gso":tun_gso,"tun_gro":self.gro.as_ref().map(|g|&g.stats),"running":running,"authenticated":self.session.is_some(),"generation":self.generation,"tun_mtu":self.tun.mtu(),
+        let dns = self.dns.as_ref().map(perekat_dns::DnsForwarder::stats);
+        let dashboard_ready = self.cfg.dashboard_listen.map(|_| {
+            self.dashboard
+                .as_ref()
+                .is_some_and(crate::dashboard::Dashboard::ready)
+        });
+        let stats_export = self.cfg.stats_file.as_ref().map(|_| {
+            self.stats_writer.as_ref().map_or(
+                crate::stats_writer::Export {
+                    state: crate::stats_writer::State::Failed,
+                    failures: 0,
+                    last_success_age_ms: None,
+                },
+                |writer| writer.status(now),
+            )
+        });
+        let value = serde_json::json!({"dashboard_ready":dashboard_ready,"stats_export":stats_export,
+            "reachability": self.reachability.status(now),
+            "dns":dns,"dns_listen":self.cfg.dns.as_ref().map(|d|d.listen),"socks_direct":self.cfg.socks.as_ref().and_then(|s|s.direct),"socks_tunnel":self.cfg.socks.as_ref().and_then(|s|s.tunnel),"policy_table":self.routing.as_ref().map(|_|perekat_gateway::policy_table(&self.cfg.tun.name)),"tcp_affinities":tcp_affinities,"bittorrent":self.bittorrent.as_ref().map(BitTorrentWorker::stats),"split_tcp":self.split_tcp.as_ref().map(|s|&s.stats_cached),"pressure_copy":self.pressure.stats,"migration":self.migration.as_ref().map(|m|&m.stats),"arq":arq,"tun_gso":tun_gso,"tun_gro":self.gro.as_ref().map(|g|&g.stats),"running":running,"authenticated":self.session.is_some(),"generation":self.generation,"tun_mtu":self.tun.mtu(),
             "bulk_path":bulk,"realtime_path":realtime,"fast_switches":self.policy.fast_switches(),"shared_fast_path":self.shared_path,"fec":self.fec.as_ref().map(|f|&f.stats),"paths":paths,"counters":self.counters});
-        write_atomic(self.cfg.stats_file.as_ref().unwrap(), &value)
+        let snapshot = Arc::new(value);
+        if let Some(writer) = &self.stats_writer {
+            writer.publish(snapshot.clone(), running);
+        }
+        if let Some(dashboard) = &self.dashboard {
+            dashboard.publish(now, snapshot);
+        }
     }
-}
-
-fn write_atomic(path: &Path, value: &serde_json::Value) -> Result<()> {
-    let name = path
-        .file_name()
-        .ok_or("stats filename required")?
-        .to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    let result = (|| -> Result<()> {
-        serde_json::to_writer(&mut f, value)?;
-        f.write_all(b"\n")?;
-        drop(f);
-        fs::rename(&tmp, path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
 }
 
 pub fn run(mut cfg: Config, identity: Identity) -> Result<()> {
@@ -4386,7 +4548,7 @@ pub fn run(mut cfg: Config, identity: Identity) -> Result<()> {
         .transpose()?
         .flatten();
     let mut queue_retry = Instant::now();
-    let mut dns = e
+    e.dns = e
         .cfg
         .dns
         .as_ref()
@@ -4412,6 +4574,13 @@ pub fn run(mut cfg: Config, identity: Identity) -> Result<()> {
             }
         })
         .transpose()?;
+    // Let all data-plane listeners bind before the optional HTTP server.
+    // A conflicting dashboard address must not prevent SOCKS or DNS startup.
+    e.dashboard = e.cfg.dashboard_listen.and_then(|addr| {
+        crate::dashboard::Dashboard::start(addr, e.cfg.tun.name.clone())
+            .inspect_err(|err| eprintln!("cannot start dashboard worker: {err}"))
+            .ok()
+    });
     // Peer -> local can have a larger PMTU than local -> peer. Preserve the
     // scalar reader's entire protocol range, including unauthenticated hello.
     // One shared slab costs 8 * 65,507 bytes, independent of the path count.
@@ -4458,12 +4627,18 @@ pub fn run(mut cfg: Config, identity: Identity) -> Result<()> {
     let sock_offset = 1 + usize::from(has_split);
     let n = sock_offset + e.sockets.len() + 1;
     if let Some(socket) = std::env::var_os("NOTIFY_SOCKET") {
-        use std::os::{linux::net::SocketAddrExt, unix::{ffi::OsStrExt, net::{SocketAddr, UnixDatagram}}};
+        use std::os::{
+            linux::net::SocketAddrExt,
+            unix::{
+                ffi::OsStrExt,
+                net::{SocketAddr, UnixDatagram},
+            },
+        };
         let addr = match socket.as_bytes().strip_prefix(b"@") {
             Some(name) => SocketAddr::from_abstract_name(name)?,
             None => SocketAddr::from_pathname(socket)?,
         };
-        e.write_stats(Instant::now(), true)?;
+        e.publish_stats(Instant::now(), true);
         UnixDatagram::unbound()?.send_to_addr(b"READY=1", &addr)?;
     }
     while !stop.load(Ordering::Relaxed) {
@@ -4644,8 +4819,8 @@ pub fn run(mut cfg: Config, identity: Identity) -> Result<()> {
     if let Some(st) = e.split_tcp.as_mut() {
         st.nft.uninstall();
     }
-    e.write_stats(Instant::now(), false)?;
-    if let Some(forwarder) = dns.as_mut() {
+    e.publish_stats(Instant::now(), false);
+    if let Some(forwarder) = e.dns.as_mut() {
         forwarder.close()?;
     }
     // Stop egress sockets and NFQUEUE verdicts while the policy guards exist.

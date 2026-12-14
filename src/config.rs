@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+pub const MAX_RECORD_MTU: u16 = 9216;
+
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
@@ -52,6 +54,8 @@ fn secret_hex(s: &str) -> io::Result<zeroize::Zeroizing<[u8; 32]>> {
 pub struct Config {
     #[serde(default)]
     bundle_paths: bool,
+    #[serde(skip)]
+    source_file: PathBuf,
     pub role: Role,
     pub identity: Option<NodeIdentity>,
     #[serde(default)]
@@ -65,6 +69,7 @@ pub struct Config {
     #[serde(default = "default_rekey_seconds")]
     pub rekey_seconds: u64,
     pub stats_file: Option<PathBuf>,
+    pub dashboard_listen: Option<SocketAddr>,
     #[serde(default)]
     pub enable_ip_forward: bool,
     pub gateway: Option<perekat_gateway::GatewayConfig>,
@@ -183,6 +188,8 @@ pub struct TlsPath {
     pub record_mtu: Option<u16>,
     #[serde(default)]
     pub connections: Option<u8>,
+    #[serde(default)]
+    pub syn_hedge: bool,
     #[serde(default)]
     pub alpn: Option<Vec<String>>,
     #[serde(default)]
@@ -346,6 +353,56 @@ pub enum RebindDecision {
     Unchanged,
 }
 
+/// Check before each atomic replacement too. A missing output directory may
+/// later appear as an alias of the directory containing an input file.
+pub(crate) fn check_stats_target(target: &Path, inputs: &[PathBuf]) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    let conflict = || invalid("stats_file aliases the configuration, executable or an input file");
+    if inputs.iter().any(|input| input == target) {
+        return Err(conflict());
+    }
+    let output = match fs::metadata(target) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // A protected file can briefly disappear while being edited.
+            // Resolve the pinned output directory independently of the leaf.
+            if let (Some(parent), Some(name)) = (target.parent(), target.file_name()) {
+                // During first installation the bundle directory may not
+                // exist yet. Resolve its parent to catch e.g. a relative
+                // "../installed/perekatd" before publishing the bundle.
+                let resolved = parent
+                    .canonicalize()
+                    .or_else(|err| match (parent.parent(), parent.file_name()) {
+                        (Some(base), Some(leaf)) if err.kind() == io::ErrorKind::NotFound => {
+                            base.canonicalize().map(|dir| dir.join(leaf))
+                        }
+                        _ => Err(err),
+                    })
+                    .map(|dir| dir.join(name));
+                if resolved.is_ok_and(|path| inputs.contains(&path)) {
+                    return Err(conflict());
+                }
+            }
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    if output.is_file() && output.mode() & 0o111 != 0 {
+        return Err(invalid("stats_file must not replace an executable file"));
+    }
+    for input in inputs {
+        match fs::metadata(input) {
+            Ok(meta) if (meta.dev(), meta.ino()) == (output.dev(), output.ino()) => {
+                return Err(conflict());
+            }
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 impl Config {
     pub fn load(path: &Path) -> io::Result<Self> {
         use std::io::Read;
@@ -417,45 +474,71 @@ impl Config {
             config.traffic.multipath_tcp = true;
         }
         config.validate()?;
+        config.source_file = path.to_owned();
         if let Some(stats) = &config.stats_file {
-            // An atomic replacement must not replace the configuration or a
-            // key file, including an existing alternate name for either.
-            use std::os::unix::fs::MetadataExt;
-            if let Ok(stat) = fs::metadata(stats) {
-                let tls_files = config
-                    .paths
-                    .iter()
-                    .filter_map(|p| p.tls.as_ref())
-                    .flat_map(|t| {
-                        [
-                            t.ca_file.as_path(),
-                            t.cert_file.as_path(),
-                            t.key_file.as_path(),
-                        ]
-                    });
-                let quic_files = config.paths.iter().filter_map(|p| p.quic.as_ref()).flat_map(|q| {
-                    [
-                        q.ca_file.as_path(),
-                        q.cert_file.as_path(),
-                        q.key_file.as_path(),
-                        q.peer_cert_file.as_path(),
-                    ]
-                });
-                for protected in [path, config.private_key_file.as_path()]
-                    .into_iter()
-                    .chain(tls_files)
-                    .chain(quic_files)
-                    .chain(config.paths.iter().filter_map(|p| p.gre_key_file.as_deref()))
-                {
-                    if fs::metadata(protected)
-                        .is_ok_and(|m| m.dev() == stat.dev() && m.ino() == stat.ino())
-                    {
-                        return Err(invalid("stats_file aliases configuration or private key"));
-                    }
+            // Reject configuration conflicts here. Transient filesystem errors
+            // belong to the writer, which retries without disrupting traffic.
+            if let Err(e) = check_stats_target(stats, &config.stats_inputs()) {
+                if e.kind() == io::ErrorKind::InvalidInput {
+                    return Err(e);
                 }
             }
         }
         Ok(config)
+    }
+
+    pub(crate) fn stats_inputs(&self) -> Vec<PathBuf> {
+        let mut inputs = Vec::new();
+        // Keep both the configured name and its resolved destination, even
+        // if a parent symlink changes while the gateway is running.
+        let mut protect = |file: &Path| {
+            if file.as_os_str().is_empty() {
+                return;
+            }
+            inputs.push(file.to_owned());
+            if let Ok(resolved) = file.canonicalize() {
+                if resolved != file {
+                    inputs.push(resolved);
+                }
+            }
+        };
+        if let Ok(binary) = std::env::current_exe() {
+            protect(&binary);
+        }
+        // A systemd install can create this after the initial config check.
+        protect(Path::new("/etc/systemd/system/perekat.service"));
+        protect(&self.source_file);
+        protect(&self.private_key_file);
+        for path in &self.paths {
+            if let Some(key) = &path.gre_key_file {
+                protect(key);
+            }
+            if let Some(tls) = &path.tls {
+                protect(&tls.ca_file);
+                protect(&tls.cert_file);
+                protect(&tls.key_file);
+            }
+            if let Some(quic) = &path.quic {
+                protect(&quic.ca_file);
+                protect(&quic.cert_file);
+                protect(&quic.key_file);
+                protect(&quic.peer_cert_file);
+            }
+        }
+        if let Some(routing) = &self.routing {
+            for file in &routing.direct_cidr_files {
+                protect(file);
+            }
+        }
+        let direct = self.routing.as_ref().and_then(|r| r.direct_dns.as_ref());
+        for dns in self.dns.iter().chain(direct) {
+            if let Some(file) = dns.doh.as_ref().and_then(|doh| doh.ca_path()) {
+                protect(file);
+            }
+        }
+        inputs.sort_unstable();
+        inputs.dedup();
+        inputs
     }
 
     /// Resolve `paths[*].interface` into concrete local IPv4 addresses and interface
@@ -684,6 +767,13 @@ impl Config {
             return Err(invalid("rekey_seconds must be 5 through 3600"));
         }
         crate::routing::validate(self)?;
+        if let Some(addr) = self.dashboard_listen {
+            if self.role != Role::Client || !addr.ip().is_loopback() || addr.port() == 0 {
+                return Err(invalid(
+                    "dashboard_listen requires a client, a loopback address and a nonzero port",
+                ));
+            }
+        }
         if let Some(dns) = &self.dns {
             dns.validate()?;
         }
@@ -755,7 +845,9 @@ impl Config {
                     return Err(invalid("invalid path interface name"));
                 }
                 if !p.local.is_ipv4() {
-                    return Err(invalid("path.interface currently requires an IPv4 local endpoint"));
+                    return Err(invalid(
+                        "path.interface currently requires an IPv4 local endpoint",
+                    ));
                 }
             }
             let dynamic_ip = p.interface.is_some() && p.local.ip().is_unspecified();
@@ -779,7 +871,9 @@ impl Config {
                             || other.ifindex == p.ifindex)
                 })
             {
-                return Err(invalid("QUIC and Noise UDP require distinct socket bindings"));
+                return Err(invalid(
+                    "QUIC and Noise UDP require distinct socket bindings",
+                ));
             }
             if p.gre_autopeer
                 && !(self.role == Role::Server
@@ -802,9 +896,13 @@ impl Config {
                 return Err(invalid("gre_key_file is required exclusively for GRE"));
             }
             if p.gre_key_file.as_ref().is_some_and(|key| {
-                !key.is_absolute() || key == &self.private_key_file || Some(key) == self.stats_file.as_ref()
+                !key.is_absolute()
+                    || key == &self.private_key_file
+                    || Some(key) == self.stats_file.as_ref()
             }) {
-                return Err(invalid("gre_key_file must be absolute and separate from other keys and stats"));
+                return Err(invalid(
+                    "gre_key_file must be absolute and separate from other keys and stats",
+                ));
             }
             match (p.transport, &p.tls, &p.quic) {
                 (Transport::Udp, None, None) => {}
@@ -861,6 +959,9 @@ impl Config {
                     if tls.connections.is_some_and(|n| !(1..=4).contains(&n)) {
                         return Err(invalid("tls.connections must be 1 through 4"));
                     }
+                    if tls.syn_hedge && (self.role != Role::Client || p.local.port() != 0) {
+                        return Err(invalid("tls.syn_hedge requires a client with local port 0"));
+                    }
                     if tls.alpn.as_ref().is_some_and(|list| {
                         !(1..=8).contains(&list.len())
                             || list.iter().any(|s| s.is_empty() || s.len() > 255)
@@ -879,7 +980,7 @@ impl Config {
                     let path_overhead = p.overhead(self.overhead());
                     let ceiling = p.policy_ceiling(self.overhead());
                     let record = ceiling.saturating_sub(path_overhead);
-                    if ceiling < self.floor_outer_mtu || !(576..=9216).contains(&record) {
+                    if ceiling < self.floor_outer_mtu || !(576..=MAX_RECORD_MTU).contains(&record) {
                         return Err(invalid(
                             "tls.record_mtu must accommodate the probe floor and not exceed 9216",
                         ));
@@ -925,11 +1026,15 @@ impl Config {
                             name.is_empty() || name.parse::<std::net::IpAddr>().is_ok()
                         })
                     {
-                        return Err(invalid("QUIC clients require a DNS name in quic.server_name"));
+                        return Err(invalid(
+                            "QUIC clients require a DNS name in quic.server_name",
+                        ));
                     }
                     let udp_headers = if p.local.is_ipv4() { 28 } else { 48 };
                     if p.outer_mtu < 1200 + udp_headers {
-                        return Err(invalid("QUIC v1 outer MTU must fit a 1200-byte UDP payload"));
+                        return Err(invalid(
+                            "QUIC v1 outer MTU must fit a 1200-byte UDP payload",
+                        ));
                     }
                 }
                 _ => {
@@ -967,7 +1072,10 @@ impl Config {
             {
                 return Err(invalid("invalid or recursive underlay endpoint"));
             }
-            if p.outer_mtu < self.floor_outer_mtu || p.outer_mtu > 9216 || p.ifindex == Some(0) {
+            if p.outer_mtu < self.floor_outer_mtu
+                || p.outer_mtu > MAX_RECORD_MTU
+                || p.ifindex == Some(0)
+            {
                 return Err(invalid(
                     "outer_mtu must be between floor_outer_mtu and 9216; ifindex must be positive",
                 ));
@@ -997,9 +1105,12 @@ impl Config {
                 return Err(invalid("split_tcp.origin_cc must be bbr, cubic, or auto"));
             }
             if !matches!(st.scheduler.as_str(), "auto" | "stripe" | "per_flow") {
-                return Err(invalid("split_tcp.scheduler must be auto, stripe, or per_flow"));
+                return Err(invalid(
+                    "split_tcp.scheduler must be auto, stripe, or per_flow",
+                ));
             }
             if st.max_stream_window_bytes < 256 * 1024
+                || st.max_stream_window_bytes > u32::MAX as usize
                 || st.max_total_memory_bytes < st.max_stream_window_bytes
                 || st.socket_buffer_bytes < 64 * 1024
             {
@@ -1010,6 +1121,153 @@ impl Config {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod stats_target_tests {
+    use super::*;
+    use serde_json::json;
+    use std::os::unix::fs::{symlink, DirBuilderExt, OpenOptionsExt, PermissionsExt};
+
+    struct Node(PathBuf);
+
+    impl Node {
+        fn new() -> Self {
+            let mut suffix = [0; 8];
+            getrandom::getrandom(&mut suffix).unwrap();
+            let dir = std::env::temp_dir().join(format!("perekat-stats-{}", hex::encode(suffix)));
+            fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+            let node = Self(dir);
+            for name in ["main.pem", "direct.pem", "first.txt", "second.txt"] {
+                fs::write(node.0.join(name), "192.0.2.0/24\n").unwrap();
+            }
+            node
+        }
+
+        fn load(&self, stats: &Path) -> io::Result<Config> {
+            let path = self.0.join("node.json");
+            let json = json!({
+                "role": "client", "stats_file": stats,
+                "identity": {"private_key": "01".repeat(32), "peer_public_key": "02".repeat(32)},
+                "tun": {"name": "pk0", "local": "10.77.0.1", "peer": "10.77.0.2"},
+                "paths": [{"name": "udp", "local": "192.0.2.2:0", "peer": "203.0.113.1:443"}],
+                "gateway": {"mode": "client", "lan_interface": "lan0",
+                            "source_cidr": "192.168.1.0/24", "table_id": 48060, "rule_priority": 18060},
+                "dns": {"upstream": "10.77.0.2:443",
+                        "doh": {"hostname": "dns.example", "ca_file": "main.pem"}},
+                "routing": {
+                    "direct_cidr_files": ["first.txt", self.0.join("second.txt")],
+                    "direct_dns": {"upstream": "192.0.2.53:443",
+                                   "doh": {"hostname": "direct.example", "ca_file": self.0.join("direct.pem")}}
+                }
+            });
+            let file = fs::File::options()
+                .mode(0o600)
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&path)?;
+            serde_json::to_writer(file, &json)?;
+            Config::load(&path)
+        }
+    }
+
+    impl Drop for Node {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn protects_config_cidr_files_and_both_dns_trust_stores() {
+        let node = Node::new();
+        node.load(Path::new("status.json")).unwrap();
+        for name in [
+            "node.json",
+            "first.txt",
+            "second.txt",
+            "main.pem",
+            "direct.pem",
+        ] {
+            let file = node.0.join(name);
+            let hard = node.0.join(format!("{name}.hard"));
+            let link = node.0.join(format!("{name}.link"));
+            fs::hard_link(&file, &hard).unwrap();
+            symlink(&file, &link).unwrap();
+            for target in [Path::new(name), &file, &hard, &link] {
+                let err = node.load(target).unwrap_err();
+                assert!(
+                    err.to_string().contains("stats_file aliases"),
+                    "{target:?}: {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn protects_running_binary_and_rejects_any_regular_file_with_execute_bits() {
+        let node = Node::new();
+        let binary = std::env::current_exe().unwrap();
+        let output = node.0.join("stats.json");
+        fs::write(&output, "{}").unwrap();
+        fs::set_permissions(&output, fs::Permissions::from_mode(0o600)).unwrap();
+        let cfg = node.load(&output).unwrap();
+        assert!(cfg.stats_inputs().contains(&binary));
+        let service = Path::new("/etc/systemd/system/perekat.service");
+        assert_eq!(
+            node.load(service).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            node.load(&binary).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        for mode in [0o700, 0o610, 0o601] {
+            fs::set_permissions(&output, fs::Permissions::from_mode(mode)).unwrap();
+            let err = node.load(&output).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert!(err.to_string().contains("executable"));
+        }
+        fs::set_permissions(&output, fs::Permissions::from_mode(0o600)).unwrap();
+        node.load(&output).unwrap();
+    }
+
+    #[test]
+    fn includes_only_the_effective_doh_ca_when_no_file_is_explicit() {
+        let node = Node::new();
+        let mut cfg = node.load(Path::new("status.json")).unwrap();
+        let primary = cfg.dns.as_mut().unwrap().doh.as_mut().unwrap();
+        primary.ca_file = None;
+        let system_roots = primary.ca_path().unwrap().to_owned();
+        assert!(cfg.stats_inputs().contains(&system_roots));
+        cfg.dns.as_mut().unwrap().doh.as_mut().unwrap().ca_pem = Some("embedded".into());
+        assert!(!cfg.stats_inputs().contains(&system_roots));
+    }
+
+    #[test]
+    fn rechecks_an_output_directory_that_appears_after_startup() {
+        let node = Node::new();
+        let cfg = node.load(Path::new("late/second.txt")).unwrap();
+        let inputs = cfg.stats_inputs();
+        let target = cfg.stats_file.unwrap();
+        let parent = target.parent().unwrap();
+        symlink(&node.0, parent).unwrap();
+        assert!(check_stats_target(&target, &inputs).is_err());
+        let dir = fs::File::open(parent).unwrap();
+        fs::remove_file(parent).unwrap();
+        fs::create_dir(parent).unwrap();
+        fs::write(&target, "{}").unwrap();
+        check_stats_target(&target, &inputs).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            let pinned = PathBuf::from(format!("/proc/self/fd/{}/second.txt", dir.as_raw_fd()));
+            assert!(check_stats_target(&pinned, &inputs).is_err());
+            fs::remove_file(node.0.join("second.txt")).unwrap();
+            assert!(check_stats_target(&pinned, &inputs).is_err());
+        }
+        drop(dir);
     }
 }
 
@@ -1035,6 +1293,44 @@ mod carrier_config_tests {
     }
 
     #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn split_window_must_fit_the_wire_field() {
+        let mut c = config(vec![udp()]);
+        c.gateway = Some(
+            serde_json::from_value(json!({
+                "mode":"server", "egress_interface":"egress0", "egress_source_ip":"192.0.2.1"
+            }))
+            .unwrap(),
+        );
+        c.split_tcp = Some(SplitTcpConfig {
+            enabled: true,
+            max_total_memory_bytes: 1 << 32,
+            max_stream_window_bytes: u32::MAX as usize,
+            ..Default::default()
+        });
+        c.validate().unwrap();
+        c.split_tcp.as_mut().unwrap().max_stream_window_bytes += 1;
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn dashboard_is_opt_in_and_local_to_the_client() {
+        let mut c = config(vec![udp()]);
+        assert!(c.dashboard_listen.is_none());
+        c.dashboard_listen = Some("127.0.0.1:8787".parse().unwrap());
+        assert!(c.validate().is_err());
+        c.role = Role::Client;
+        c.paths[0].peer = Some("192.0.2.1:443".parse().unwrap());
+        c.validate().unwrap();
+        c.dashboard_listen = Some("[::1]:8787".parse().unwrap());
+        c.validate().unwrap();
+        for addr in ["127.0.0.1:0", "0.0.0.0:8787", "[::]:8787", "192.0.2.1:80"] {
+            c.dashboard_listen = Some(addr.parse().unwrap());
+            assert!(c.validate().is_err());
+        }
+    }
+
+    #[test]
     fn port_namespaces_and_record_budget() {
         let c = config(vec![udp(), stream()]);
         c.validate().unwrap();
@@ -1054,8 +1350,7 @@ mod carrier_config_tests {
 
     #[test]
     fn gre_has_fixed_ipv4_pair_and_its_own_header_budget() {
-        let gre =
-            json!({"name":"gre","transport":"gre","local":"192.0.2.2:0","peer":"192.0.2.1:0","gre_key_file":"/keys/gre"});
+        let gre = json!({"name":"gre","transport":"gre","local":"192.0.2.2:0","peer":"192.0.2.1:0","gre_key_file":"/keys/gre"});
         let c = config(vec![udp(), gre.clone(), stream()]);
         c.validate().unwrap();
         assert_eq!(c.paths[0].overhead(c.overhead()), 48);
@@ -1149,9 +1444,34 @@ mod carrier_config_tests {
     }
 
     #[test]
+    fn syn_hedge_requires_an_ephemeral_client_port() {
+        let server = config(vec![stream()]);
+        assert!(!server.paths[0].tls.as_ref().unwrap().syn_hedge);
+        server.validate().unwrap();
+
+        let mut path = stream();
+        path["tls"]["syn_hedge"] = json!(true);
+        let mut c = config(vec![path]);
+        assert!(c.validate().unwrap_err().to_string().contains("syn_hedge"));
+        c.role = Role::Client;
+        c.paths[0].peer = Some("192.0.2.1:443".parse().unwrap());
+        c.paths[0].tls.as_mut().unwrap().server_name = Some("perekat.test".to_owned());
+        assert!(c.validate().unwrap_err().to_string().contains("syn_hedge"));
+        c.paths[0].local.set_port(0);
+        c.validate().unwrap();
+    }
+
+    #[test]
     fn custom_alpn_validation_on_tls_and_quic() {
         let base_tls = stream();
-        assert_eq!(config(vec![base_tls.clone()]).paths[0].tls.as_ref().unwrap().alpn, None);
+        assert_eq!(
+            config(vec![base_tls.clone()]).paths[0]
+                .tls
+                .as_ref()
+                .unwrap()
+                .alpn,
+            None
+        );
 
         let mut valid_tls = base_tls.clone();
         valid_tls["tls"]["alpn"] = json!(["h2", "http/1.1"]);
@@ -1174,7 +1494,14 @@ mod carrier_config_tests {
                 "peer_cert_file": "/keys/peer.pem"
             }
         });
-        assert_eq!(config(vec![base_quic.clone()]).paths[0].quic.as_ref().unwrap().alpn, None);
+        assert_eq!(
+            config(vec![base_quic.clone()]).paths[0]
+                .quic
+                .as_ref()
+                .unwrap()
+                .alpn,
+            None
+        );
 
         let mut valid_quic = base_quic.clone();
         valid_quic["quic"]["alpn"] = json!(["h3"]);

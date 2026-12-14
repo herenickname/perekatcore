@@ -13,7 +13,13 @@ use std::{
     path::Path,
 };
 
-pub const USAGE:&str="perekatd init --out DIR --client-ip IP --server-ip IP --lan-interface IFACE --lan-cidr CIDR --server-interface IFACE [--bittorrent-interface IFACE] [--egress-ip IP] [--server-endpoint IP] [--sni DOMAIN] [--dns IP:PORT] [--direct-dns IP:PORT]\nperekatd install --config FILE\nperekatd status --config FILE";
+pub const USAGE: &str = concat!(
+    "perekatd init --out DIR (--client-ip IP | --client-interface IFACE) --server-ip IP ",
+    "--lan-interface IFACE --lan-cidr CIDR --server-interface IFACE ",
+    "[--bittorrent-interface IFACE] [--egress-ip IP] [--server-endpoint IP] ",
+    "[--sni DOMAIN] [--dns IP:PORT] [--direct-dns IP:PORT]\n",
+    "perekatd install --config FILE"
+);
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut f = fs::OpenOptions::new()
@@ -37,6 +43,7 @@ pub fn init(args: &[String]) -> Result<()> {
                 option,
                 "--out"
                     | "--client-ip"
+                    | "--client-interface"
                     | "--server-ip"
                     | "--server-endpoint"
                     | "--lan-interface"
@@ -59,7 +66,27 @@ pub fn init(args: &[String]) -> Result<()> {
             .ok_or_else(|| format!("missing {key}\n{USAGE}"))
     };
     let out = Path::new(arg("--out")?);
-    let client_ip: Ipv4Addr = arg("--client-ip")?.parse()?;
+    let (client_ip, client_interface) = match (
+        opts.get("--client-ip"),
+        opts.get("--client-interface").copied(),
+    ) {
+        (Some(ip), None) => (ip.parse()?, None),
+        (None, Some(iface)) => {
+            // The config can be generated away from the target gateway.
+            if iface.is_empty()
+                || iface.len() >= libc::IFNAMSIZ
+                || matches!(iface, "lo" | "pk0")
+                || !iface.as_bytes()[0].is_ascii_alphanumeric()
+                || !iface
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+            {
+                return Err("invalid --client-interface name".into());
+            }
+            (Ipv4Addr::UNSPECIFIED, Some(iface))
+        }
+        _ => return Err("provide exactly one of --client-ip or --client-interface".into()),
+    };
     let server_ip: Ipv4Addr = arg("--server-ip")?.parse()?;
     let peer: Ipv4Addr = opts
         .get("--server-endpoint")
@@ -145,6 +172,8 @@ pub fn init(args: &[String]) -> Result<()> {
         traffic: Value,
         split_tcp: Value,
         stats_file: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dashboard_listen: Option<&'a str>,
         identity: crate::config::NodeIdentity,
     }
     let result = (|| -> Result<()> {
@@ -156,6 +185,11 @@ pub fn init(args: &[String]) -> Result<()> {
             let mut tls = json!({"name":"tls443","transport":"tls","local":format!("{local}:{port}"),"tls":{"connections":2,"record_mtu":1440}});
             let mut gre_path = json!({"name":"gre","transport":"gre","local":format!("{local}:0")});
             if client {
+                if let Some(iface) = client_interface {
+                    for path in [&mut quic, &mut tls, &mut gre_path] {
+                        path["interface"] = iface.into();
+                    }
+                }
                 quic["peer"] = format!("{peer}:443").into();
                 tls["peer"] = format!("{peer}:443").into();
                 quic["quic"]["server_name"] = server_sni.into();
@@ -172,7 +206,8 @@ pub fn init(args: &[String]) -> Result<()> {
                 gateway: if client {
                     json!({"mode":"client","lan_interface":lan,"source_cidr":cidr,"table_id":48060,"rule_priority":18060})
                 } else {
-                    let mut gateway = json!({"mode":"server","egress_interface":wan,"egress_source_ip":exit_ip});
+                    let mut gateway =
+                        json!({"mode":"server","egress_interface":wan,"egress_source_ip":exit_ip});
                     if let Some(iface) = opts.get("--bittorrent-interface") {
                         gateway["bittorrent"] = json!({"interface": iface});
                     }
@@ -196,6 +231,7 @@ pub fn init(args: &[String]) -> Result<()> {
                 traffic: json!({"multipath_tcp":true}),
                 split_tcp: json!({"enabled":true}),
                 stats_file: format!("{role}-status.json"),
+                dashboard_listen: client.then_some("127.0.0.1:8787"),
                 identity: crate::config::NodeIdentity {
                     private_key: hex::encode(identities[i].secret_bytes()),
                     peer_public_key: hex::encode(identities[1 - i].public_key()),
@@ -225,32 +261,6 @@ pub fn init(args: &[String]) -> Result<()> {
         out.join("client.json").display(),
         out.join("server.json").display()
     );
-    Ok(())
-}
-
-pub fn status(path: &Path) -> Result<()> {
-    #[derive(serde::Deserialize)]
-    struct StatusConfig {
-        stats_file: Option<std::path::PathBuf>,
-        identity: Option<serde::de::IgnoredAny>,
-    }
-    let cfg: StatusConfig = serde_json::from_slice(&zeroize::Zeroizing::new(fs::read(path)?))?;
-    let mut file = cfg
-        .stats_file
-        .ok_or("configure stats_file to enable status")?;
-    if file.is_relative() {
-        if cfg.identity.is_none() {
-            return Err("stats_file must be absolute for a legacy config".into());
-        }
-        file = path.canonicalize()?.parent().unwrap().join(file);
-    }
-    let f = fs::File::open(file)?;
-    let age = f.metadata()?.modified()?.elapsed().unwrap_or_default();
-    let mut value: Value = serde_json::from_reader(f)?;
-    value["snapshot_age_ms"] = u64::try_from(age.as_millis()).unwrap_or(u64::MAX).into();
-    let mut stdout = io::stdout().lock();
-    serde_json::to_writer_pretty(&mut stdout, &value)?;
-    writeln!(stdout)?;
     Ok(())
 }
 
@@ -312,6 +322,24 @@ fn copy_assets(
     Ok(())
 }
 #[cfg(target_os = "linux")]
+fn check_install_stats(stats: &Path, staging: &Path, live: &Path) -> io::Result<()> {
+    // The installer runs from a different executable. Resolve relative
+    // outputs in both locations before either binary has to exist.
+    let protected = [staging.join("perekatd"), live.join("perekatd")];
+    for base in [staging, live] {
+        let target = base.join(stats);
+        if let Err(e) = crate::config::check_stats_target(&target, &protected) {
+            // A temporarily missing or inaccessible stats mount remains
+            // the writer's responsibility, just as in Config::load.
+            if e.kind() == io::ErrorKind::InvalidInput {
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 pub fn install(path: &Path) -> Result<()> {
     use std::{
         os::unix::{
@@ -344,7 +372,8 @@ pub fn install(path: &Path) -> Result<()> {
     } else {
         ""
     };
-    let unit = format!("[Unit]
+    let unit = format!(
+        "[Unit]
 Description=Perekat gateway
 After=network-online.target
 Wants=network-online.target
@@ -364,7 +393,8 @@ CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target
-");
+"
+    );
     let target = Path::new("/etc/systemd/system/perekat.service");
     if target.try_exists()? {
         let existing = fs::read(target)?;
@@ -394,6 +424,9 @@ WantedBy=multi-user.target
     let result = (|| -> Result<()> {
         let input = zeroize::Zeroizing::new(fs::read(&path)?);
         let mut json: Value = serde_json::from_slice(&input)?;
+        if let Some(stats) = json.get("stats_file").and_then(Value::as_str) {
+            check_install_stats(Path::new(stats), &tmp, &live)?;
+        }
         let mut copied = BTreeMap::new();
         copy_assets(&mut json, path.parent().unwrap(), &tmp, &mut copied)?;
         if cfg.identity.is_some() && copied.is_empty() {
@@ -470,6 +503,37 @@ pub fn install(_: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stats_cannot_target_staged_or_installed_binary_before_copy() {
+        let mut nonce = [0; 8];
+        getrandom::getrandom(&mut nonce).unwrap();
+        let root = std::env::temp_dir().join(format!("perekat-install-{}", hex::encode(nonce)));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let tmp = root.join(".install");
+        let live = root.join("installed");
+        fs::create_dir(&tmp).unwrap();
+        for target in [
+            Path::new("perekatd"),
+            Path::new("../installed/perekatd"),
+            &tmp.join("perekatd"),
+            &live.join("perekatd"),
+        ] {
+            let err = check_install_stats(target, &tmp, &live).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        }
+        assert!(!live.exists());
+        assert!(!tmp.join("perekatd").exists());
+        check_install_stats(Path::new("client-status.json"), &tmp, &live).unwrap();
+        check_install_stats(Path::new("server-status.json"), &tmp, &live).unwrap();
+        // The name alone is not reserved outside the bundle.
+        let other = root.join("perekatd");
+        write_new(&other, b"{}").unwrap();
+        check_install_stats(&other, &tmp, &live).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn init_supports_optional_dns_upstreams_for_socks_and_lan() {

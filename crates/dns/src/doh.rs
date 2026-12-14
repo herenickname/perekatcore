@@ -10,13 +10,13 @@ use rustls::{
 use serde::{Deserialize, Serialize};
 use std::{
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -26,8 +26,15 @@ pub struct DohConfig {
     pub ca_file: Option<PathBuf>,
     pub ca_pem: Option<String>,
 }
-fn system_roots() -> PathBuf {
-    "/etc/ssl/certs/ca-certificates.crt".into()
+impl DohConfig {
+    /// External trust store used by this resolver, if it does not embed a CA.
+    pub fn ca_path(&self) -> Option<&Path> {
+        self.ca_pem.is_none().then(|| {
+            self.ca_file
+                .as_deref()
+                .unwrap_or_else(|| Path::new("/etc/ssl/certs/ca-certificates.crt"))
+        })
+    }
 }
 
 pub(super) struct Client {
@@ -42,7 +49,10 @@ pub(super) struct Client {
 
 fn clear_if_matching_gen<T>(slot: &mut Option<(u64, T)>, target_gen: Option<u64>) -> bool {
     if let Some(expected) = target_gen {
-        if slot.as_ref().is_some_and(|(current, _)| *current == expected) {
+        if slot
+            .as_ref()
+            .is_some_and(|(current, _)| *current == expected)
+        {
             *slot = None;
             return true;
         }
@@ -73,11 +83,11 @@ impl Client {
                         .map_err(io::Error::other)?;
                 }
             }
-            (None, file) => {
-                let default = system_roots();
-                for cert in CertificateDer::pem_file_iter(file.as_ref().unwrap_or(&default))
-                    .map_err(io::Error::other)?
-                {
+            (None, _) => {
+                let path = config
+                    .ca_path()
+                    .ok_or_else(|| invalid("missing DoH trust store"))?;
+                for cert in CertificateDer::pem_file_iter(path).map_err(io::Error::other)? {
                     roots
                         .add(cert.map_err(io::Error::other)?)
                         .map_err(io::Error::other)?;
@@ -247,19 +257,33 @@ impl Client {
     ) -> io::Result<Vec<u8>> {
         self.handle.block_on(async {
             let mut used_gen = None;
-            match tokio::time::timeout_at(
-                end.into(),
-                self.send_once(req, id, question, state, end, true, &mut used_gen),
-            )
-            .await
-            {
-                Ok(res) => res,
-                Err(_) => {
-                    let mut guard = self.h2.lock().await;
-                    clear_if_matching_gen(&mut guard, used_gen);
-                    Err(io::Error::new(io::ErrorKind::TimedOut, "DoH deadline"))
+            // Keep the same request future across wakeups. A quiet TLS or
+            // HTTP/2 peer must not hold shutdown until the upstream timeout.
+            let error = {
+                let mut exchange = std::pin::pin!(self.send_once(
+                    req,
+                    id,
+                    question,
+                    state,
+                    end,
+                    true,
+                    &mut used_gen
+                ));
+                loop {
+                    if let Err(e) = state.alive(end) {
+                        break e;
+                    }
+                    let wake = end.min(Instant::now() + Duration::from_millis(50));
+                    if let Ok(result) =
+                        tokio::time::timeout_at(wake.into(), exchange.as_mut()).await
+                    {
+                        return result;
+                    }
                 }
-            }
+            };
+            let mut guard = self.h2.lock().await;
+            clear_if_matching_gen(&mut guard, used_gen);
+            Err(error)
         })
     }
 }

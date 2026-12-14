@@ -2,6 +2,7 @@
 """Run as root in a private net+mount namespace with an empty /run (as run_lab.sh does)."""
 
 import json
+import socket
 import subprocess
 import sys
 import tempfile
@@ -26,7 +27,21 @@ def tcp(port):
             c,_=s.accept()
             with c:
                 c.settimeout(2)
-                try:c.recv(65535);c.sendall(label)
+                try:
+                    # The generated ClientHello can span several TCP segments.
+                    # Closing with unread bytes can reset the connection before
+                    # the gateway forwards the origin label to its client.
+                    if port == 443:
+                        with c.makefile("rb") as f:
+                            header = f.read(5)
+                            if len(header) != 5 or header[0] != 22:
+                                continue
+                            size = int.from_bytes(header[3:5], "big")
+                            if len(f.read(size)) != size:
+                                continue
+                    else:
+                        c.recv(65535)
+                    c.sendall(label)
                 except OSError:pass
 def udp(addr):
     with socket.socket(type=socket.SOCK_DGRAM) as s:
@@ -116,6 +131,10 @@ def main(binary, work):
             paths[node] = path
             data = json.loads(path.read_text())
             assert not Path(data["stats_file"]).is_absolute()
+            equal(
+                data.get("dashboard_listen"),
+                "127.0.0.1:8787" if node == lab.CLIENT else None,
+            )
             if node == lab.CLIENT:
                 data["routing"].update(
                     direct_cidrs=[STATIC + "/32"],
@@ -150,7 +169,18 @@ def main(binary, work):
             cmd(node, "sysctl", "-qw", "net.ipv4.ip_forward=0")
         daemons = []
         for node in [lab.SERVER, lab.CLIENT]:
-            daemons.append(spawn(node, node, binary, "--config", paths[node]))
+            # The installer uses Type=notify. A unit must be able to start
+            # independently, including when its peer is still offline.
+            address = str(work / (node + ".notify"))
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
+                notify.bind(address)
+                notify.settimeout(10)
+                daemons.append(spawn(
+                    node, node, "env", "NOTIFY_SOCKET=" + address,
+                    binary, "--config", paths[node],
+                ))
+                equal(notify.recv(1024), b"READY=1")
+        check("both units signal READY=1, including server before client startup")
 
         def state(node):
             return json.loads(
@@ -231,6 +261,27 @@ print(s.recv(64).decode())"""
         check("peer bypass, fake-IP block and IPv6 forwarding guard")
         check("CIDR fast path, default tunnel, TLS SNI direct and tunnel override")
 
+        def dashboard(target):
+            return python(
+                lab.CLIENT,
+                r"""
+import http.client, sys
+conn = http.client.HTTPConnection("127.0.0.1", 8787, timeout=3)
+conn.request("GET", sys.argv[1])
+response = conn.getresponse()
+assert response.status == 200, response.status
+print(response.read().decode())
+""",
+                target,
+            )
+
+        cmd(lab.CLIENT, binary, "health", "--config", paths[lab.CLIENT])
+        assert "app.js" in dashboard("/")
+        assert dashboard("/app.js")
+        initial = json.loads(dashboard("/api/live"))
+        equal(initial["tun"], "pk0")
+        since = initial["history"][-1]["t"]
+
         def dns(name, qtype, tcp=False):
             return python(
                 lab.LAN,
@@ -255,6 +306,35 @@ print(socket.inet_ntoa(b[-4:]) if b[6:8]!=b'\0\0' else 'NODATA')""",
         for t in (28, 64, 65):
             equal(dns("app.direct.test", t, True), "NODATA")
         check("split DNS, nft update before answer, TCP AAAA/SVCB/HTTPS suppression")
+        equal(dns("app.direct.test", 1), HOST)  # Warm cache on the direct resolver.
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            raw = dashboard(f"/api/live?since={since}")
+            live = json.loads(raw)
+            counters = live["latest"]["dns"]
+            if live["history"] and counters["secondary"]["cache_hits"]:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("dashboard did not publish the DNS cache hit")
+        assert all(point["t"] > since for point in live["history"])
+        assert live["latest"]["authenticated"] and live["latest"]["running"]
+        assert counters["primary"]["queries"] >= 1
+        assert counters["secondary"]["queries"] >= 2
+        equal(counters, state(lab.CLIENT)["dns"])
+        for private in (
+            "carrier_peer",
+            "peer_endpoint",
+            "tcp_affinities",
+            "private_key",
+            "identity",
+            "gre_key",
+            lab.PEER,
+            lab.GW_WAN,
+        ):
+            assert private not in raw, private
+        check("client health, embedded dashboard, incremental history and DNS counters")
+
         for port, result in [(1081, "direct"), (1082, "tunnel")]:
             actual = python(
                 lab.CLIENT,
@@ -346,6 +426,11 @@ c=socket.socket(type=socket.SOCK_DGRAM);c.settimeout(4);c.sendto(b,(sys.argv[1],
         )
         daemons[1].terminate()
         equal(daemons[1].wait(timeout=10), 0)
+        stopped = cmd(
+            lab.CLIENT, binary, "health", "--config", paths[lab.CLIENT], check=False
+        )
+        equal(stopped.returncode, 1)
+        assert "daemon stopped" in stopped.stderr
         # Exercise both HTTP versions with pinned numeric upstreams.
         for node, alpn, answer in [
             (lab.ISP, "http/1.1", HOST),

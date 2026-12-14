@@ -34,6 +34,31 @@ impl Probes {
 }
 
 #[test]
+fn split_fallback_excludes_a_silent_carrier_while_a_slow_one_still_delivers() {
+    let mut p = Policy::new(Config::new(1200, 48), 1).unwrap();
+    let mut probes = Probes::new();
+    let silent = p.add_path(0, 1500).unwrap();
+    let slow = p.add_path(1, 1500).unwrap();
+    probes.receipt(&mut p, silent, 1500, 0, 10);
+    probes.receipt(&mut p, slow, 1500, 10, 10);
+    probes.receipt(&mut p, slow, 1500, 100, 110);
+    probes.receipt(&mut p, slow, 1200, 240, 130);
+    let now = probes.at(380);
+    assert!(p.nondegraded_route(silent, now).is_none());
+    assert!(p.nondegraded_route(slow, now).is_none());
+    assert!(p.route(silent, now).is_some());
+    assert!(p.split_fallback_route(silent, now).is_none());
+    assert!(p.split_fallback_route(slow, now).is_some());
+    // Both probes age out. Keep the existing last resort until PMTU expires.
+    assert!(p.split_fallback_route(silent, probes.at(800)).is_some());
+    assert!(p.split_fallback_route(slow, probes.at(800)).is_some());
+    assert!(p.split_fallback_route(silent, probes.at(3010)).is_none());
+    let reset = p.hard_down(slow).unwrap();
+    assert!(p.split_fallback_route(slow, probes.at(3011)).is_none());
+    assert!(p.split_fallback_route(reset, probes.at(3011)).is_none());
+}
+
+#[test]
 fn single_path_requires_one_fresh_proof_after_start_or_epoch_reset() {
     let mut p = Policy::new(Config::new(1200, 48), 1).unwrap();
     let mut probes = Probes::new();

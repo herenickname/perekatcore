@@ -1,22 +1,22 @@
 //! Standard QUIC v1 DATAGRAM carrier (single-crypto) backed by an in-process RingBridge.
 use crate::config::{NetworkPath, Role};
 use bytes::Bytes;
-use perekat_peer_quic::{
-    client_configuration_with_cc_alpns,
-    quinn::{self, Connection, Endpoint, EndpointConfig},
-    server_configuration_with_cc_alpns, CongestionControl, Identity,
-};
 use perekat_linux_io::ring_bridge::{DEFAULT_MAX_BYTES, DEFAULT_RING_CAPACITY};
 use perekat_linux_io::{
     resolve_bound_ifindex, BoundUdp, PeerRingEndpoint, RingBridge, RingEndpoint, RingFrame,
     UdpConfig, WakerSignal,
+};
+use perekat_peer_quic::{
+    client_configuration_with_cc_alpns,
+    quinn::{self, Connection, Endpoint, EndpointConfig},
+    server_configuration_with_cc_alpns, CongestionControl, Identity,
 };
 use serde::Serialize;
 use std::{
     io,
     net::{IpAddr, SocketAddr},
     sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     thread::{self, JoinHandle},
@@ -33,6 +33,7 @@ const DATAGRAM_SEND_BUFFER: usize = 2 * 1024 * 1024;
 const RECEIVE_CAP: usize = 9216;
 const HANDSHAKE: Duration = Duration::from_secs(3);
 const RETRY: Duration = Duration::from_millis(250);
+const RECOVERY_RETRY: Duration = Duration::from_millis(75);
 const TELEMETRY: Duration = Duration::from_millis(25);
 
 struct NotifyWaker(Notify);
@@ -176,11 +177,21 @@ pub struct Status {
 #[derive(Default)]
 struct Shared {
     state: AtomicU64,
+    recovering: AtomicBool,
+    recovery_changed: Notify,
     max_datagram: AtomicUsize,
+    queued_bytes: AtomicUsize,
     status: Mutex<Status>,
 }
 
 impl Shared {
+    fn note_space(&self, available: usize) {
+        self.queued_bytes.store(
+            DATAGRAM_SEND_BUFFER.saturating_sub(available),
+            Ordering::Relaxed,
+        );
+    }
+
     fn state(&self) -> (bool, u64) {
         let flag = self.state.load(Ordering::Acquire);
         (flag & 1 != 0, flag >> 1)
@@ -193,6 +204,8 @@ impl Shared {
     }
 
     fn refresh(&self, connection: &Connection, counts: &Counts) {
+        // Also notice a queue that drained while the producer was idle.
+        self.note_space(connection.datagram_send_buffer_space());
         let max_datagram = connection.max_datagram_size();
         self.max_datagram
             .store(max_datagram.unwrap_or(0), Ordering::Release);
@@ -301,6 +314,12 @@ impl QuicLink {
         self.shared.state()
     }
 
+    pub fn set_recovering(&self, active: bool) {
+        if self.shared.recovering.swap(active, Ordering::AcqRel) != active {
+            self.shared.recovery_changed.notify_one();
+        }
+    }
+
     pub fn authenticated_peer(&self) -> Option<(std::time::Instant, SocketAddr)> {
         let s = self.shared.status();
         if s.online {
@@ -311,6 +330,16 @@ impl QuicLink {
     }
     pub fn status(&self) -> Status {
         self.shared.status().clone()
+    }
+
+    /// Full-size frame equivalents already accepted into Quinn's queue.
+    /// The bridge alone can look empty while an idle standby warms up.
+    pub fn queued_frames(&self) -> usize {
+        let mtu = self.shared.max_datagram.load(Ordering::Acquire);
+        self.shared
+            .queued_bytes
+            .load(Ordering::Relaxed)
+            .div_ceil(mtu.max(1))
     }
 
     /// Express the live Quinn single-crypto datagram limit in virtual outer L3 units.
@@ -355,7 +384,15 @@ impl Drop for QuicLink {
     }
 }
 
-async fn connect(endpoint: &Endpoint, mode: &Mode) -> Option<Connection> {
+fn recovery_timeout(rtt_us: u64) -> Duration {
+    if rtt_us == 0 {
+        return HANDSHAKE;
+    }
+    (Duration::from_micros(rtt_us).saturating_mul(2) + Duration::from_millis(40))
+        .clamp(Duration::from_millis(250), HANDSHAKE)
+}
+
+async fn connect(endpoint: &Endpoint, mode: &Mode, timeout: Duration) -> Option<Connection> {
     let connecting = match mode {
         Mode::Dial { peer, name } => endpoint.connect(*peer, name).ok()?,
         Mode::Listen { peer_ip } => loop {
@@ -367,7 +404,57 @@ async fn connect(endpoint: &Endpoint, mode: &Mode) -> Option<Connection> {
             break incoming.accept().ok()?;
         },
     };
-    time::timeout(HANDSHAKE, connecting).await.ok()?.ok()
+    time::timeout(timeout, connecting).await.ok()?.ok()
+}
+
+// Keep forwarding on the original connection until an authenticated
+// replacement supports DATAGRAM. Attempt at most one handshake at a time,
+// only while the engine reports a sustained, tunnel-wide loss of proofs.
+async fn replacement(endpoint: &Endpoint, mode: &Mode, shared: &Shared) -> Connection {
+    time::sleep(Duration::from_millis(1500)).await;
+    loop {
+        while !shared.recovering.load(Ordering::Acquire) {
+            shared.recovery_changed.notified().await;
+        }
+        // A probe on the old connection may return during the handshake.
+        // Cancel only a passive wait for a new client, never a handshake
+        // already in progress on which the other peer may have switched.
+        let next = match mode {
+            Mode::Dial { .. } => {
+                let timeout = recovery_timeout(shared.status().rtt_us);
+                connect(endpoint, mode, timeout).await
+            }
+            Mode::Listen { peer_ip } => {
+                let incoming = tokio::select! {
+                    biased;
+                    _ = shared.recovery_changed.notified() => continue,
+                    incoming = endpoint.accept() => incoming,
+                };
+                let Some(incoming) = incoming else {
+                    return std::future::pending().await;
+                };
+                if peer_ip.is_some_and(|ip| ip != incoming.remote_address().ip()) {
+                    incoming.ignore();
+                    continue;
+                }
+                match incoming.accept() {
+                    Ok(connecting) => time::timeout(HANDSHAKE, connecting)
+                        .await
+                        .ok()
+                        .and_then(Result::ok),
+                    Err(_) => None,
+                }
+            }
+        };
+        if let Some(conn) = next {
+            if conn.max_datagram_size().is_some() {
+                return conn;
+            }
+            conn.close(1u32.into(), b"DATAGRAM support required");
+        }
+        shared.status().handshakes_failed += 1;
+        time::sleep(RECOVERY_RETRY).await;
+    }
 }
 
 async fn run(
@@ -379,11 +466,24 @@ async fn run(
 ) {
     let mut generation = 0;
     let mut counts = Counts::default();
+    let mut next = None;
     loop {
         bridge.discard_except_generation(None);
-        let Some(connection) = connect(&endpoint, &mode).await else {
+        let recovery = matches!(mode, Mode::Dial { .. })
+            && generation != 0
+            && shared.recovering.load(Ordering::Acquire);
+        let timeout = if recovery {
+            recovery_timeout(shared.status().rtt_us)
+        } else {
+            HANDSHAKE
+        };
+        let established = match next.take() {
+            Some(conn) => Some(conn),
+            None => connect(&endpoint, &mode, timeout).await,
+        };
+        let Some(connection) = established else {
             shared.status().handshakes_failed += 1;
-            time::sleep(RETRY).await;
+            time::sleep(if recovery { RECOVERY_RETRY } else { RETRY }).await;
             continue;
         };
         if connection.max_datagram_size().is_none() {
@@ -411,16 +511,39 @@ async fn run(
         }
         shared.refresh(&connection, &counts);
         shared.state.store((generation << 1) | 1, Ordering::Release);
-        forward(&connection, &bridge, &wake, shared, generation, &mut counts).await;
+        bridge.notify_engine();
+        tokio::select! {
+            biased;
+            candidate = replacement(&endpoint, &mode, shared) => {
+                next = Some(candidate);
+                // Allow the peer to finish its half of the new handshake
+                // before closing the old connection. No frames from this
+                // generation can re-enter the bridge during this grace.
+                let old = connection.clone();
+                tokio::spawn(async move {
+                    time::sleep(Duration::from_secs(1)).await;
+                    old.close(0u32.into(), b"replaced");
+                });
+            }
+            _ = forward(&connection, &bridge, &wake, shared, generation, &mut counts) => {}
+        }
         shared.state.store(generation << 1, Ordering::Release);
         shared.max_datagram.store(0, Ordering::Release);
+        shared.queued_bytes.store(0, Ordering::Relaxed);
         {
             let mut status = shared.status();
             status.online = false;
             status.negotiated_alpn = None;
         }
         bridge.discard_except_generation(None);
-        time::sleep(RETRY).await;
+        if next.is_none() {
+            time::sleep(if shared.recovering.load(Ordering::Acquire) {
+                RECOVERY_RETRY
+            } else {
+                RETRY
+            })
+            .await;
+        }
     }
 }
 
@@ -504,7 +627,11 @@ async fn forward(
             }
             let payload = Bytes::copy_from_slice(&frame.data);
             bridge.recycle(frame.data);
-            if connection.datagram_send_buffer_space() >= payload.len() {
+            let space = connection.datagram_send_buffer_space();
+            if tx_cursor == tx_batch.len() || space < payload.len() {
+                shared.note_space(space.saturating_sub(payload.len()));
+            }
+            if space >= payload.len() {
                 match connection.send_datagram(payload) {
                     Ok(()) => counts.tx_records += 1,
                     Err(quinn::SendDatagramError::TooLarge) => {
@@ -525,7 +652,9 @@ async fn forward(
                 } else if !frame.data.is_empty() {
                     let payload = Bytes::copy_from_slice(&frame.data);
                     bridge.recycle(frame.data);
-                    if connection.datagram_send_buffer_space() >= payload.len() {
+                    let space = connection.datagram_send_buffer_space();
+                    shared.note_space(space.saturating_sub(payload.len()));
+                    if space >= payload.len() {
                         match connection.send_datagram(payload) {
                             Ok(()) => counts.tx_records += 1,
                             Err(quinn::SendDatagramError::TooLarge) => {
@@ -564,4 +693,12 @@ async fn forward(
         }
     }
     shared.refresh(connection, counts);
+}
+
+#[test]
+fn fast_handshake_limit_tracks_rtt_and_preserves_the_unknown_case() {
+    assert_eq!(recovery_timeout(0), HANDSHAKE);
+    assert_eq!(recovery_timeout(30_000), Duration::from_millis(250));
+    assert!(recovery_timeout(300_000) > Duration::from_millis(600));
+    assert_eq!(recovery_timeout(5_000_000), HANDSHAKE);
 }

@@ -619,9 +619,11 @@ impl Policy {
         Ok(())
     }
     pub fn probe_size(&self, key: PathKey) -> Option<u16> {
+        // A carrier coming back can request an immediate probe between
+        // periodic ticks. Never send one that cannot fit in the token ledger.
         self.paths
             .get(&key.id)
-            .filter(|p| p.up && p.key == key)
+            .filter(|p| p.up && p.key == key && p.pending.len() < MAX_PROBES_PER_PATH)
             .map(|p| p.next_size(self.cfg.floor_outer_l3))
     }
     /// Also useful for daemon status and for checking a previously selected path.
@@ -641,6 +643,24 @@ impl Policy {
         }
         p.tcp_route(now, &self.cfg)
     }
+    /// A slow carrier can still be delivering. When every carrier is degraded,
+    /// prefer those with recent authenticated size receipts over paths whose
+    /// old PMTU proof is the only remaining evidence. Preserve last-resort
+    /// service during a common outage. Never extend the underlying route TTL.
+    pub fn split_fallback_route(&self, key: PathKey, now: Instant) -> Option<Route> {
+        let p = self.paths.get(&key.id).filter(|p| p.key == key)?;
+        let route = p.route(now, &self.cfg)?;
+        if self.paths.len() > 1
+            && !p.multipath.recent_receipt(now)
+            && self.paths.values().any(|other| {
+                other.multipath.recent_receipt(now) && other.route(now, &self.cfg).is_some()
+            })
+        {
+            return None;
+        }
+        Some(route)
+    }
+
     /// Parallel TCP additionally needs current round-trip evidence and a
     /// confirmed route. The single-path fallback retains normal route semantics.
     pub fn parallel_route(&self, key: PathKey, now: Instant) -> Option<Route> {

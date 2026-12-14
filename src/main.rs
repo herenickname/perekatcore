@@ -6,6 +6,8 @@ mod bittorrent;
 #[cfg(any(test, target_os = "linux"))]
 mod compact;
 mod config;
+#[cfg(target_os = "linux")]
+mod dashboard;
 #[cfg(any(target_os = "linux", test))]
 mod edge6;
 #[cfg(any(target_os = "linux", test))]
@@ -25,29 +27,34 @@ mod packet;
 mod pressure;
 #[cfg(any(target_os = "linux", test))]
 mod probe_repair;
-mod receipt;
-mod routing;
-mod setup;
 #[cfg(target_os = "linux")]
 mod proxy;
+#[cfg(target_os = "linux")]
+mod quic_path;
 #[cfg(target_os = "linux")]
 mod quic_queue;
 #[cfg(target_os = "linux")]
 mod quic_sni;
-#[cfg(any(test, target_os = "linux"))]
-mod scheduler;
-#[cfg(any(target_os = "linux", test))]
-mod stream_cc;
-#[cfg(any(target_os = "linux", test))]
-mod stream_wire;
 #[cfg(target_os = "linux")]
-mod quic_path;
+mod reachability;
+mod receipt;
+mod routing;
 #[cfg(target_os = "linux")]
 mod runtime;
+#[cfg(any(test, target_os = "linux"))]
+mod scheduler;
+mod setup;
 #[cfg(target_os = "linux")]
 mod split_tcp;
 #[cfg(target_os = "linux")]
 mod split_tcp_nft;
+#[cfg(target_os = "linux")]
+mod stats_writer;
+mod status;
+#[cfg(any(target_os = "linux", test))]
+mod stream_cc;
+#[cfg(any(target_os = "linux", test))]
+mod stream_wire;
 #[cfg(target_os = "linux")]
 mod tls_path;
 
@@ -107,7 +114,7 @@ fn keygen(path: &Path) -> Result<()> {
 fn command() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.as_slice() == ["--help"] || args.as_slice() == ["-h"] {
-        println!("perekatd --config FILE\n{}\nperekatd keygen --out FILE\nperekatd public-key --private FILE\nperekatd check-config --config FILE\nperekatd run --config FILE", setup::USAGE);
+        println!("perekatd --config FILE\n{}\n{}\nperekatd keygen --out FILE\nperekatd public-key --private FILE\nperekatd check-config --config FILE\nperekatd run --config FILE", setup::USAGE, status::USAGE);
         return Ok(());
     }
     if args.as_slice() == ["--version"] {
@@ -117,6 +124,9 @@ fn command() -> Result<()> {
     if args.first().is_some_and(|s| s == "init") {
         return setup::init(&args[1..]);
     }
+    if args.first().is_some_and(|s| s == "health") {
+        return status::health(&args[1..]);
+    }
     let (cmd, flag, path) = match args.as_slice() {
         [flag, path] if flag == "--config" => ("run", flag.as_str(), path),
         [cmd, flag, path] => (cmd.as_str(), flag.as_str(), path),
@@ -124,7 +134,7 @@ fn command() -> Result<()> {
     };
     match (cmd, flag) {
         ("install", "--config") => setup::install(Path::new(path)),
-        ("status", "--config") => setup::status(Path::new(path)),
+        ("status", "--config") => status::show(Path::new(path)),
         ("keygen", "--out") => keygen(Path::new(path)),
         ("public-key", "--private") => {
             println!("{}", hex::encode(identity(Path::new(path))?.public_key()));
@@ -134,7 +144,11 @@ fn command() -> Result<()> {
             let mut config = Config::load(Path::new(path))?;
             #[cfg(target_os = "linux")]
             config.resolve_path_interfaces()?;
-            for dns in config.dns.iter().chain(config.routing.iter().filter_map(|r| r.direct_dns.as_ref())) {
+            for dns in config
+                .dns
+                .iter()
+                .chain(config.routing.iter().filter_map(|r| r.direct_dns.as_ref()))
+            {
                 dns.check_upstream()?;
             }
             let own = config.local_identity()?;

@@ -7,6 +7,7 @@ use std::{ffi::CStr, io};
 pub struct TlsLink {
     pub carrier: Carrier,
     pub observed: (bool, u64),
+    pub probe_slot: u64,
 }
 
 fn wan_interface(path: &NetworkPath) -> io::Result<(u32, String)> {
@@ -60,6 +61,7 @@ pub fn settings(path: &NetworkPath, role: Role, overhead: u16) -> io::Result<Con
         mode,
         bind: path.local,
         interface: Some(ifname),
+        syn_hedge: tls.syn_hedge,
         ca_file: tls.ca_file.clone(),
         cert_file: tls.cert_file.clone(),
         key_file: tls.key_file.clone(),
@@ -90,6 +92,7 @@ impl TlsLink {
             Self {
                 carrier,
                 observed: (false, 0),
+                probe_slot: 0,
             },
             ring,
         ))

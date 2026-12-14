@@ -129,6 +129,7 @@ pub fn kernel_policy(cfg: &Config) -> io::Result<Option<ClientPolicy>> {
 
 pub struct Policy {
     pub config: RoutingConfig,
+    domains: HashMap<String, bool>,
     table: String,
     // Serializes nft transactions and memory commits across DNS workers without
     // stalling Split-TCP accept readers on the single-threaded mux loop.
@@ -174,6 +175,7 @@ impl Policy {
             }
         }
         Ok(Self {
+            domains: Self::domain_index(&config),
             config,
             table,
             nft_lock: Mutex::new(()),
@@ -183,31 +185,38 @@ impl Policy {
     pub fn direct_name(&self, name: &str) -> bool {
         self.domain_route(name) == Some(true)
     }
+    fn domain_index(config: &RoutingConfig) -> HashMap<String, bool> {
+        let mut domains =
+            HashMap::with_capacity(config.direct_domains.len() + config.tunnel_domains.len());
+        // A tunnel rule wins a tie, including across different spellings.
+        for (rules, direct) in [
+            (&config.direct_domains, true),
+            (&config.tunnel_domains, false),
+        ] {
+            for suffix in rules {
+                domains.insert(suffix.to_ascii_lowercase(), direct);
+            }
+        }
+        domains
+    }
     fn domain_route(&self, name: &str) -> Option<bool> {
-        let n = name.trim_end_matches('.').to_ascii_lowercase();
-        let matches = |suffix: &String| {
-            n.len() >= suffix.len()
-                && n[n.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-                && (n.len() == suffix.len() || n.as_bytes()[n.len() - suffix.len() - 1] == b'.')
-        };
-        if !n.is_ascii() {
+        if self.domains.is_empty() || !name.is_ascii() {
             return None;
         }
-        let direct = self
-            .config
-            .direct_domains
-            .iter()
-            .filter(|s| matches(s))
-            .map(String::len)
-            .max();
-        let tunnel = self
-            .config
-            .tunnel_domains
-            .iter()
-            .filter(|s| matches(s))
-            .map(String::len)
-            .max();
-        (direct.is_some() || tunnel.is_some()).then_some(direct > tunnel)
+        // DNS already supplies lowercase names. Only mixed-case SNI needs a copy.
+        let name = name.trim_end_matches('.');
+        let folded = name
+            .bytes()
+            .any(|b| b.is_ascii_uppercase())
+            .then(|| name.to_ascii_lowercase());
+        let mut suffix = folded.as_deref().unwrap_or(name);
+        loop {
+            if let Some(&direct) = self.domains.get(suffix) {
+                return Some(direct);
+            }
+            // Removing one whole label at a time gives the longest match first.
+            suffix = suffix.split_once('.')?.1;
+        }
     }
     pub fn direct_hint(&self, client: Ipv4Addr, ip: Ipv4Addr) -> bool {
         let h = self.hints.read().unwrap();
@@ -297,5 +306,79 @@ impl DnsPolicy for Policy {
             hints.insert((client, ip, direct), expiry);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn linear(config: &RoutingConfig, name: &str) -> Option<bool> {
+        if !name.is_ascii() {
+            return None;
+        }
+        let n = name.trim_end_matches('.').to_ascii_lowercase();
+        let longest = |rules: &[String]| {
+            rules
+                .iter()
+                .filter(|suffix| {
+                    n.len() >= suffix.len()
+                        && n[n.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+                        && (n.len() == suffix.len()
+                            || n.as_bytes()[n.len() - suffix.len() - 1] == b'.')
+                })
+                .map(String::len)
+                .max()
+        };
+        let direct = longest(&config.direct_domains);
+        let tunnel = longest(&config.tunnel_domains);
+        (direct.is_some() || tunnel.is_some()).then_some(direct > tunnel)
+    }
+
+    #[test]
+    fn indexed_domain_routes_match_the_linear_policy() {
+        let config = RoutingConfig {
+            direct_domains: [
+                "Example.Org",
+                "cdn.private.example.org",
+                "Both.test",
+                "DIRECT.test",
+            ]
+            .map(String::from)
+            .to_vec(),
+            tunnel_domains: ["PRIVATE.Example.org", "both.TEST", "Tunnel.test"]
+                .map(String::from)
+                .to_vec(),
+            ..Default::default()
+        };
+        let policy = Policy {
+            domains: Policy::domain_index(&config),
+            config,
+            table: String::new(),
+            nft_lock: Mutex::new(()),
+            hints: RwLock::new(HashMap::new()),
+        };
+        for suffix in policy
+            .config
+            .direct_domains
+            .iter()
+            .chain(&policy.config.tunnel_domains)
+            .map(String::as_str)
+            .chain(["missing.test", "", "."])
+        {
+            for prefix in ["", "sub.", "A.b.", "not", "é."] {
+                for dot in ["", ".", ".."] {
+                    let name = format!("{prefix}{suffix}{dot}");
+                    assert_eq!(
+                        policy.domain_route(&name),
+                        linear(&policy.config, &name),
+                        "{name}"
+                    );
+                }
+            }
+        }
+        assert_eq!(policy.domain_route("a.Both.Test."), Some(false));
+        assert!(policy.direct_name("CDN.private.EXAMPLE.org"));
+        assert_eq!(policy.domain_route("notexample.org"), None);
     }
 }

@@ -1,6 +1,5 @@
 //! A bounded forwarding resolver for explicitly configured tunnel/LAN clients.
-//! There is no cache, recursive DNS algorithm, public default upstream, or
-//! process-wide resolver change. See README.md for the DNS and shutdown policy.
+//! See README.md for cache behavior, per-view counters and shutdown policy.
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, Protocol, Socket, Type};
@@ -10,7 +9,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     os::fd::{AsRawFd, RawFd},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, SyncSender},
         Arc, Mutex, RwLock,
     },
@@ -20,6 +19,7 @@ use std::{
 
 #[cfg(feature = "doh")]
 mod doh;
+mod udp;
 mod wire;
 #[cfg(feature = "doh")]
 pub use doh::DohConfig;
@@ -33,7 +33,62 @@ pub enum DnsView {
     Refused,
 }
 
+/// Cumulative forwarder counters, split by the configured DNS views.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DnsStats {
+    pub primary: DnsViewStats,
+    pub secondary: Option<DnsViewStats>,
+    /// Trusted UDP requests and TCP connections refused at admission.
+    pub udp_overflow: u64,
+    pub tcp_overflow: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DnsViewStats {
+    /// Valid queries routed to this view, including cache hits.
+    pub queries: u64,
+    pub cache_hits: u64,
+    /// Logical upstream exchanges. A TCP fallback is part of the same exchange.
+    pub upstream_queries: u64,
+    /// UDP clients admitted to an existing in-flight group.
+    pub coalesced: u64,
+    /// Failed exchanges, including TCP retries. DNS error codes are valid replies.
+    pub upstream_errors: u64,
+    pub stale_replies: u64,
+    /// TCP attempts after receiving a truncated upstream UDP answer.
+    pub tcp_retries: u64,
+}
+
+#[derive(Default)]
+struct Counters {
+    queries: AtomicU64,
+    cache_hits: AtomicU64,
+    upstream_queries: AtomicU64,
+    coalesced: AtomicU64,
+    upstream_errors: AtomicU64,
+    stale_replies: AtomicU64,
+    tcp_retries: AtomicU64,
+}
+
+impl Counters {
+    fn snapshot(&self) -> DnsViewStats {
+        DnsViewStats {
+            queries: self.queries.load(Ordering::Relaxed),
+            cache_hits: self.cache_hits.load(Ordering::Relaxed),
+            upstream_queries: self.upstream_queries.load(Ordering::Relaxed),
+            coalesced: self.coalesced.load(Ordering::Relaxed),
+            upstream_errors: self.upstream_errors.load(Ordering::Relaxed),
+            stale_replies: self.stale_replies.load(Ordering::Relaxed),
+            tcp_retries: self.tcp_retries.load(Ordering::Relaxed),
+        }
+    }
+}
+
 pub trait DnsPolicy: Send + Sync {
+    /// Select a view without blocking or doing I/O. For small UDP requests
+    /// this runs on the listener before admission to the worker queue.
     fn select(&self, client: IpAddr, name: &str, qtype: u16) -> DnsView;
     fn observe(
         &self,
@@ -101,7 +156,9 @@ impl DnsConfig {
     pub fn check_upstream(&self) -> io::Result<()> {
         self.validate()?;
         #[cfg(feature = "doh")]
-        if let Some(cfg) = &self.doh { doh::Client::new(cfg)?; }
+        if let Some(cfg) = &self.doh {
+            doh::Client::new(cfg)?;
+        }
         Ok(())
     }
     pub fn validate(&self) -> io::Result<()> {
@@ -180,10 +237,23 @@ struct State {
     stop: Arc<AtomicBool>,
     secondary: Option<Box<State>>,
     policy: Option<Arc<dyn DnsPolicy>>,
-    cache: RwLock<HashMap<(Vec<u8>, u16, u16), CacheEntry>>,
+    cache: RwLock<HashMap<Vec<u8>, CacheEntry>>,
+    pending: udp::Pending,
+    counters: Counters,
     jobs: AtomicUsize,
+    udp_overflow: AtomicU64,
+    tcp_overflow: AtomicU64,
 }
 impl State {
+    fn finish(&mut self) {
+        self.pending = udp::Pending::default();
+        self.cache = RwLock::new(HashMap::new());
+        #[cfg(feature = "doh")]
+        {
+            self.doh = None;
+        }
+    }
+
     fn new(config: &DnsConfig, stop: Arc<AtomicBool>) -> io::Result<Self> {
         config.validate()?;
         Ok(Self {
@@ -195,20 +265,25 @@ impl State {
             secondary: None,
             policy: None,
             cache: RwLock::new(HashMap::new()),
+            pending: udp::Pending::default(),
+            counters: Counters::default(),
             jobs: AtomicUsize::new(0),
+            udp_overflow: AtomicU64::new(0),
+            tcp_overflow: AtomicU64::new(0),
         })
     }
-    fn cache_get(&self, key: &(Vec<u8>, u16, u16), client_id: [u8; 2]) -> Option<Vec<u8>> {
-        if self.config.cache_ttl_secs == 0 {
-            return None;
-        }
+    fn cache_get(&self, key: Option<&[u8]>, client_id: [u8; 2]) -> Option<Vec<u8>> {
+        let key = key?;
         let now = Instant::now();
         let guard = self.cache.read().ok()?;
         let entry = guard.get(key)?;
         if now >= entry.expires {
             return None;
         }
-        let elapsed = now.saturating_duration_since(entry.inserted).as_secs().min(u32::MAX as u64) as u32;
+        let elapsed = now
+            .saturating_duration_since(entry.inserted)
+            .as_secs()
+            .min(u32::MAX as u64) as u32;
         let mut reply = entry.reply.clone();
         reply[..2].copy_from_slice(&client_id);
         if elapsed > 0 {
@@ -216,10 +291,8 @@ impl State {
         }
         Some(reply)
     }
-    fn cache_get_stale(&self, key: &(Vec<u8>, u16, u16), client_id: [u8; 2]) -> Option<Vec<u8>> {
-        if self.config.cache_ttl_secs == 0 {
-            return None;
-        }
+    fn cache_get_stale(&self, key: Option<&[u8]>, client_id: [u8; 2]) -> Option<Vec<u8>> {
+        let key = key?;
         let now = Instant::now();
         let guard = self.cache.read().ok()?;
         let entry = guard.get(key)?;
@@ -231,16 +304,14 @@ impl State {
         wire::clamp_ttls(&mut reply, STALE_REPLY_TTL);
         Some(reply)
     }
-    fn cache_put(&self, key: (Vec<u8>, u16, u16), reply: &[u8]) {
+    fn cache_put(&self, key: Option<&[u8]>, reply: &[u8]) {
+        let Some(key) = key else { return };
         let cap = self.config.cache_ttl_secs;
-        if cap == 0 {
-            return;
-        }
         let wire_ttl = match wire::cache_action(reply) {
             wire::CacheAction::KeepStale => return,
             wire::CacheAction::Evict => {
                 if let Ok(mut guard) = self.cache.write() {
-                    guard.remove(&key);
+                    guard.remove(key);
                 }
                 return;
             }
@@ -252,7 +323,7 @@ impl State {
         }
         let now = Instant::now();
         if let Ok(mut guard) = self.cache.write() {
-            if guard.len() >= MAX_CACHE_ENTRIES && !guard.contains_key(&key) {
+            if guard.len() >= MAX_CACHE_ENTRIES && !guard.contains_key(key) {
                 guard.retain(|_, v| now.saturating_duration_since(v.inserted) <= STALE_MAX_AGE);
                 if guard.len() >= MAX_CACHE_ENTRIES {
                     if let Some(oldest) = guard
@@ -265,7 +336,7 @@ impl State {
                 }
             }
             guard.insert(
-                key,
+                key.to_vec(),
                 CacheEntry {
                     reply: reply.to_vec(),
                     inserted: now,
@@ -487,36 +558,78 @@ fn query_udp(
         }
     }
 }
-fn resolve(req: Vec<u8>, tcp: bool, s: &State, end: Instant, addr: IpAddr) -> Vec<u8> {
-    let parsed = match wire::query(&req, s.config.max_udp_payload) {
-        Ok(q) => q,
-        Err(rc) => return wire::local_reply(&req, None, u16::from(rc), false),
-    };
-    let Some(policy) = &s.policy else {
-        return resolve_parsed(req, tcp, s, end, &parsed);
-    };
-    let Some(hostname) = parsed.question.hostname() else {
-        return wire::local_reply(&req, Some(&parsed), 5, false);
-    };
-    let state = match policy.select(addr, &hostname, parsed.question.kind()) {
-        DnsView::Primary => s,
-        DnsView::Secondary => match &s.secondary {
-            Some(v) => v,
-            None => return wire::local_reply(&req, Some(&parsed), 2, false),
-        },
-        DnsView::NoData => return wire::local_reply(&req, Some(&parsed), 0, false),
-        DnsView::Refused => return wire::local_reply(&req, Some(&parsed), 5, false),
-    };
-    let reply = resolve_parsed(req, tcp, state, end, &parsed);
-    let observed = wire::reachable_a(&reply).and_then(|records| {
-        if records.is_empty() {
-            Ok(())
-        } else {
-            policy.observe(addr, &hostname, &records)
+/// Resolved exactly once for each admitted client, before any sharing.
+struct Routed {
+    query: wire::Query,
+    hostname: Option<String>,
+    secondary: bool,
+}
+
+impl Routed {
+    fn prepare(req: &[u8], s: &State, addr: IpAddr) -> Result<Self, Vec<u8>> {
+        let query = wire::query(req, s.config.max_udp_payload)
+            .map_err(|rc| wire::local_reply(req, None, u16::from(rc), false))?;
+        let mut hostname = None;
+        let mut secondary = false;
+        if let Some(policy) = &s.policy {
+            let Some(name) = query.question.hostname() else {
+                return Err(wire::local_reply(req, Some(&query), 5, false));
+            };
+            let rc = match policy.select(addr, &name, query.question.kind()) {
+                DnsView::Primary => None,
+                DnsView::Secondary if s.secondary.is_some() => {
+                    secondary = true;
+                    None
+                }
+                DnsView::Secondary => Some(2),
+                DnsView::NoData => Some(0),
+                DnsView::Refused => Some(5),
+            };
+            if let Some(rc) = rc {
+                return Err(wire::local_reply(req, Some(&query), rc, false));
+            }
+            hostname = Some(name);
         }
-    });
-    if observed.is_err() {
-        return wire::local_reply(&reply, Some(&parsed), 2, false);
+        Ok(Self {
+            query,
+            hostname,
+            secondary,
+        })
+    }
+
+    fn state<'a>(&self, root: &'a State) -> &'a State {
+        if self.secondary {
+            root.secondary.as_deref().expect("selected DNS view")
+        } else {
+            root
+        }
+    }
+
+    /// Decode the answer once, but install routing hints for each client.
+    fn delivery_check<'a>(&'a self, root: &'a State, reply: &[u8]) -> impl Fn(IpAddr) -> bool + 'a {
+        let observation = root
+            .policy
+            .as_ref()
+            .zip(self.hostname.as_deref())
+            .map(|(policy, name)| (policy, name, wire::reachable_a(reply)));
+        move |addr| match &observation {
+            None => true,
+            Some((_, _, Err(_))) => false,
+            Some((policy, name, Ok(records))) => {
+                records.is_empty() || policy.observe(addr, name, records).is_ok()
+            }
+        }
+    }
+}
+
+fn resolve(req: Vec<u8>, tcp: bool, s: &State, end: Instant, addr: IpAddr) -> Vec<u8> {
+    let routed = match Routed::prepare(&req, s, addr) {
+        Ok(r) => r,
+        Err(reply) => return reply,
+    };
+    let reply = resolve_parsed(req, tcp, routed.state(s), end, &routed.query);
+    if !routed.delivery_check(s, &reply)(addr) {
+        return wire::local_reply(&reply, Some(&routed.query), 2, false);
     }
     reply
 }
@@ -528,17 +641,45 @@ fn resolve_parsed(
     end: Instant,
     parsed: &wire::Query,
 ) -> Vec<u8> {
-    let client = [req[0], req[1]];
-    let key = parsed.question.cache_key();
-    if let Some(cached) = s.cache_get(&key, client) {
-        if !tcp && cached.len() > parsed.udp_limit {
-            return wire::local_reply(&req, Some(parsed), wire::rcode(&cached), true);
+    s.counters.queries.fetch_add(1, Ordering::Relaxed);
+    exchange(&mut req, tcp, s, end, parsed).bytes
+}
+
+struct Answer {
+    bytes: Vec<u8>,
+    stale: bool,
+}
+
+impl Answer {
+    fn new(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            stale: false,
         }
-        return cached;
     }
+}
+
+fn exchange(req: &mut [u8], tcp: bool, s: &State, end: Instant, parsed: &wire::Query) -> Answer {
+    let client = [req[0], req[1]];
+    // Exclude only the transaction ID. Preserve RD/CD/AD, question spelling,
+    // EDNS version, DO and the advertised UDP size even for stale fallback.
+    let cacheable = parsed.cacheable && s.config.cache_ttl_secs != 0;
+    if let Some(cached) = s.cache_get(cacheable.then_some(&req[2..]), client) {
+        s.counters.cache_hits.fetch_add(1, Ordering::Relaxed);
+        if !tcp && cached.len() > parsed.udp_limit {
+            return Answer::new(wire::local_reply(
+                req,
+                Some(parsed),
+                wire::rcode(&cached),
+                true,
+            ));
+        }
+        return Answer::new(cached);
+    }
+    s.counters.upstream_queries.fetch_add(1, Ordering::Relaxed);
     let mut random = [0; 2];
     if getrandom::getrandom(&mut random).is_err() {
-        return wire::local_reply(&req, Some(parsed), 2, false);
+        return Answer::new(wire::local_reply(req, Some(parsed), 2, false));
     }
     req[..2].copy_from_slice(&random);
     let id = u16::from_be_bytes(random);
@@ -546,28 +687,35 @@ fn resolve_parsed(
     let https = s
         .doh
         .as_ref()
-        .map(|client| client.query(&req, id, &parsed.question, s, end));
+        .map(|client| client.query(req, id, &parsed.question, s, end));
     #[cfg(not(feature = "doh"))]
     let https: Option<io::Result<Vec<u8>>> = None;
     let (result, short) = if let Some(answer) = https {
         (answer, None)
     } else if tcp || req.len() > usize::from(s.config.max_udp_payload) {
-        (query_tcp(&req, id, &parsed.question, s, end), None)
+        (query_tcp(req, id, &parsed.question, s, end), None)
     } else {
-        match query_udp(&req, id, &parsed.question, s, end) {
+        match query_udp(req, id, &parsed.question, s, end) {
             Ok((b, false)) => (Ok(b), None),
-            Ok((b, true)) => (
-                query_tcp(&req, id, &parsed.question, s, end),
-                Some(wire::rcode(&b)),
-            ),
+            Ok((b, true)) => {
+                s.counters.tcp_retries.fetch_add(1, Ordering::Relaxed);
+                (
+                    query_tcp(req, id, &parsed.question, s, end),
+                    Some(wire::rcode(&b)),
+                )
+            }
             Err(e) => (Err(e), None),
         }
     };
     req[..2].copy_from_slice(&client);
-    match result {
+    let key = cacheable.then_some(&req[2..]);
+    if result.is_err() {
+        s.counters.upstream_errors.fetch_add(1, Ordering::Relaxed);
+    }
+    let bytes = match result {
         Ok(b) if !tcp && b.len() > parsed.udp_limit => {
             s.cache_put(key, &b);
-            wire::local_reply(&req, Some(parsed), wire::rcode(&b), true)
+            wire::local_reply(req, Some(parsed), wire::rcode(&b), true)
         }
         Ok(mut b) => {
             s.cache_put(key, &b);
@@ -575,23 +723,29 @@ fn resolve_parsed(
             b
         }
         Err(_) if !tcp && short.is_some() => {
-            wire::local_reply(&req, Some(parsed), short.unwrap_or(0), true)
+            wire::local_reply(req, Some(parsed), short.unwrap_or(0), true)
         }
         Err(_) => {
-            if let Some(stale) = s.cache_get_stale(&key, client) {
+            if let Some(stale) = s.cache_get_stale(key, client) {
                 if !tcp && stale.len() > parsed.udp_limit {
-                    wire::local_reply(&req, Some(parsed), wire::rcode(&stale), true)
+                    wire::local_reply(req, Some(parsed), wire::rcode(&stale), true)
                 } else {
-                    stale
+                    s.counters.stale_replies.fetch_add(1, Ordering::Relaxed);
+                    return Answer {
+                        bytes: stale,
+                        stale: true,
+                    };
                 }
             } else {
-                wire::local_reply(&req, Some(parsed), 2, false)
+                wire::local_reply(req, Some(parsed), 2, false)
             }
         }
-    }
+    };
+    Answer::new(bytes)
 }
 
 enum Client {
+    Batch(Box<udp::Batch>),
     Udp(Vec<u8>, SocketAddr, Arc<UdpSocket>),
     Tcp(TcpStream, SocketAddr),
 }
@@ -603,6 +757,7 @@ fn handle(job: Job, s: &State) {
     let timeout = s.timeout();
     let end = job.accepted + timeout;
     match job.client {
+        Client::Batch(batch) => batch.handle(s, end),
         Client::Udp(b, addr, sock) => {
             let response = resolve(b, false, s, end, addr.ip());
             if !s.stop.load(Ordering::Acquire) {
@@ -631,20 +786,17 @@ fn handle(job: Job, s: &State) {
     }
 }
 
-fn enqueue(s: &State, tx: &SyncSender<Job>, client: Client) {
+fn enqueue(s: &State, tx: &SyncSender<Job>, client: Client, accepted: Instant) -> bool {
+    // Only the dispatcher submits jobs. Workers only decrement this count.
     if s.jobs.load(Ordering::Acquire) >= s.config.max_in_flight {
-        return;
+        return false;
     }
     s.jobs.fetch_add(1, Ordering::AcqRel);
-    if tx
-        .try_send(Job {
-            client,
-            accepted: Instant::now(),
-        })
-        .is_err()
-    {
+    if tx.try_send(Job { client, accepted }).is_err() {
         s.jobs.fetch_sub(1, Ordering::AcqRel);
+        return false;
     }
+    true
 }
 
 fn dispatch(
@@ -677,17 +829,10 @@ fn dispatch(
         }
         if fds[0].revents & libc::POLLIN != 0 {
             match udp.recv_from(&mut scratch) {
-                Ok((n, addr))
-                    if n >= 12
-                        && scratch[2] & 0x80 == 0
-                        && s.allowed(addr.ip())
-                        && s.jobs.load(Ordering::Acquire) < s.config.max_in_flight =>
-                {
-                    enqueue(
-                        &s,
-                        &tx,
-                        Client::Udp(scratch[..n].to_vec(), addr, udp.clone()),
-                    )
+                Ok((n, addr)) if n >= 12 && scratch[2] & 0x80 == 0 && s.allowed(addr.ip()) => {
+                    if !udp::admit(&s, &tx, &scratch[..n], addr, &udp) {
+                        s.udp_overflow.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
                 Ok(_) => {}
                 Err(e)
@@ -711,8 +856,10 @@ fn dispatch(
         if fds[1].revents & libc::POLLIN != 0 {
             match tcp.accept() {
                 Ok((sock, addr)) if s.allowed(addr.ip()) => {
-                    if sock.set_nonblocking(true).is_ok() {
-                        enqueue(&s, &tx, Client::Tcp(sock, addr));
+                    if sock.set_nonblocking(true).is_ok()
+                        && !enqueue(&s, &tx, Client::Tcp(sock, addr), Instant::now())
+                    {
+                        s.tcp_overflow.fetch_add(1, Ordering::Relaxed);
                     }
                 }
                 Ok(_) => {}
@@ -847,6 +994,15 @@ impl DnsForwarder {
     pub fn local_addr(&self) -> SocketAddr {
         self.addr
     }
+    /// Read each counter independently without blocking the resolver workers.
+    pub fn stats(&self) -> DnsStats {
+        DnsStats {
+            udp_overflow: self.state.udp_overflow.load(Ordering::Relaxed),
+            tcp_overflow: self.state.tcp_overflow.load(Ordering::Relaxed),
+            primary: self.state.counters.snapshot(),
+            secondary: self.state.secondary.as_ref().map(|s| s.counters.snapshot()),
+        }
+    }
     pub fn close(&mut self) -> io::Result<()> {
         self.state.stop.store(true, Ordering::Release);
         let mut result = Ok(());
@@ -858,6 +1014,15 @@ impl DnsForwarder {
         for h in self.workers.drain(..) {
             if h.join().is_err() {
                 result = Err(io::Error::other("DNS worker panicked"));
+            }
+        }
+        // All workers have dropped their references. A caller may retain the
+        // closed forwarder for stats, but it no longer needs connections,
+        // runtimes, pending jobs or cache contents.
+        if let Some(state) = Arc::get_mut(&mut self.state) {
+            state.finish();
+            if let Some(alt) = &mut state.secondary {
+                alt.finish();
             }
         }
         result

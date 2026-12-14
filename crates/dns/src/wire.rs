@@ -69,10 +69,14 @@ impl Question {
 struct Records {
     opt: Option<(u16, u32)>,
     signed: bool,
+    only_empty_opt: bool,
+    opt_data: bool,
 }
 fn records(b: &[u8], mut p: usize) -> io::Result<Records> {
     let mut opt = None;
     let mut signed = false;
+    let mut only_empty_opt = true;
+    let mut opt_data = false;
     for (section, count) in [u16_at(b, 6)?, u16_at(b, 8)?, u16_at(b, 10)?]
         .into_iter()
         .enumerate()
@@ -86,12 +90,14 @@ fn records(b: &[u8], mut p: usize) -> io::Result<Records> {
             if p > b.len() {
                 return Err(bad());
             }
+            only_empty_opt &= kind == 41 && len == 0;
             if kind == 41 {
                 if section != 2 || owner != [0] || opt.is_some() {
                     return Err(bad());
                 }
                 let ttl = u32::from_be_bytes(b[end + 4..end + 8].try_into().map_err(|_| bad())?);
                 opt = Some((class.max(512), ttl));
+                opt_data = len != 0;
             }
             if section == 2 && (kind == 250 || kind == 24) {
                 signed = true;
@@ -101,12 +107,26 @@ fn records(b: &[u8], mut p: usize) -> io::Result<Records> {
     if p != b.len() {
         return Err(bad());
     }
-    Ok(Records { opt, signed })
+    Ok(Records {
+        opt,
+        signed,
+        only_empty_opt,
+        opt_data,
+    })
+}
+
+/// A query without options can still receive client-specific EDNS metadata.
+/// Only inspect a reply again when there are actual waiting recipients.
+pub(super) fn shareable_reply(b: &[u8]) -> bool {
+    Question::parse(b)
+        .and_then(|(_, end)| records(b, end))
+        .is_ok_and(|r| !r.opt_data && !r.signed)
 }
 
 pub(crate) struct Query {
     pub question: Question,
     pub udp_limit: usize,
+    pub cacheable: bool,
     opt_flags: Option<u16>,
 }
 pub(crate) fn query(b: &[u8], cap: u16) -> Result<Query, u8> {
@@ -128,6 +148,9 @@ pub(crate) fn query(b: &[u8], cap: u16) -> Result<Query, u8> {
     Ok(Query {
         question: q,
         udp_limit: usize::from(ext.opt.map_or(512, |(n, _)| n).min(cap)),
+        // Never share client-specific data (e.g. COOKIE or Client Subnet).
+        // A bare question or one empty OPT also keeps the key size bounded.
+        cacheable: ext.only_empty_opt,
         opt_flags: ext.opt.map(|(_, ttl)| (ttl as u16) & 0x8000),
     })
 }
@@ -183,9 +206,6 @@ pub(crate) fn local_reply(req: &[u8], q: Option<&Query>, rcode: u16, truncated: 
 impl Question {
     pub(super) fn kind(&self) -> u16 {
         self.kind
-    }
-    pub(super) fn cache_key(&self) -> (Vec<u8>, u16, u16) {
-        (self.name.to_ascii_lowercase(), self.kind, self.class)
     }
     pub(super) fn hostname(&self) -> Option<String> {
         let mut labels = Vec::new();
@@ -324,13 +344,13 @@ pub(super) fn cache_action(b: &[u8]) -> CacheAction {
     let Ok((_, mut p)) = Question::parse(b) else {
         return CacheAction::KeepStale;
     };
-    let Ok(counts) = (|| -> io::Result<[u16; 3]> {
-        Ok([u16_at(b, 6)?, u16_at(b, 8)?, u16_at(b, 10)?])
-    })() else {
+    let Ok(counts) =
+        (|| -> io::Result<[u16; 3]> { Ok([u16_at(b, 6)?, u16_at(b, 8)?, u16_at(b, 10)?]) })()
+    else {
         return CacheAction::KeepStale;
     };
     let mut min_ttl: Option<u32> = None;
-    for count in counts {
+    for (section, count) in counts.into_iter().enumerate() {
         for _ in 0..count {
             let Ok((_, end)) = name(b, p) else {
                 return CacheAction::KeepStale;
@@ -349,7 +369,15 @@ pub(super) fn cache_action(b: &[u8]) -> CacheAction {
             if p > b.len() {
                 return CacheAction::KeepStale;
             }
-            if kind != 41 {
+            if section == 2 && matches!(kind, 24 | 250) {
+                return CacheAction::Evict;
+            }
+            if kind == 41 {
+                // Response-specific options must not be replayed to another client.
+                if len != 0 {
+                    return CacheAction::Evict;
+                }
+            } else {
                 let bounded = if ttl > i32::MAX as u32 { 0 } else { ttl };
                 min_ttl = Some(min_ttl.map_or(bounded, |cur| cur.min(bounded)));
             }
@@ -381,9 +409,9 @@ fn rewrite_ttls(b: &mut [u8], map: impl Fn(u32) -> u32) {
     let Ok((_, mut p)) = Question::parse(b) else {
         return;
     };
-    let Ok(counts) = (|| -> io::Result<[u16; 3]> {
-        Ok([u16_at(b, 6)?, u16_at(b, 8)?, u16_at(b, 10)?])
-    })() else {
+    let Ok(counts) =
+        (|| -> io::Result<[u16; 3]> { Ok([u16_at(b, 6)?, u16_at(b, 8)?, u16_at(b, 10)?]) })()
+    else {
         return;
     };
     for count in counts {

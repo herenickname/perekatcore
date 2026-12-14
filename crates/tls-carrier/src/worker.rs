@@ -2,7 +2,9 @@ use crate::{
     firefox_tls::FirefoxClient, AcceptQueue, Config, Mode, PeerRingEndpoint, PoolCoord, RingFrame,
     Status, Tls,
 };
-use rustls::{pki_types::CertificateDer, ClientConnection, Connection, ProtocolVersion, ServerConnection};
+use rustls::{
+    pki_types::CertificateDer, ClientConnection, Connection, ProtocolVersion, ServerConnection,
+};
 
 enum SessionConn {
     Rustls(Box<Connection>),
@@ -109,6 +111,16 @@ use std::{
 };
 
 const CONNECT: Duration = Duration::from_secs(3);
+const RECOVERY_SPACING: Duration = Duration::from_millis(200);
+fn recovery_timeout(rtt: Duration) -> Duration {
+    // At least one round trip plus scheduling and jitter allowance. Preserve
+    // the ordinary timeout when there is no useful previous measurement.
+    if rtt.is_zero() {
+        return CONNECT;
+    }
+    (rtt + rtt / 4 + Duration::from_millis(20)).clamp(Duration::from_millis(150), CONNECT)
+}
+const HEDGE_AFTER: Duration = Duration::from_millis(250);
 const HANDSHAKE: Duration = Duration::from_secs(5);
 const STALL: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(90);
@@ -149,17 +161,11 @@ fn blocked(e: &io::Error) -> bool {
 fn transient_accept(e: &io::Error) -> bool {
     matches!(
         e.kind(),
-        io::ErrorKind::ConnectionAborted
-            | io::ErrorKind::ConnectionReset
-            | io::ErrorKind::TimedOut
+        io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset | io::ErrorKind::TimedOut
     ) || matches!(
         e.raw_os_error(),
         Some(
-            libc::EPROTO
-                | libc::EHOSTUNREACH
-                | libc::ENETUNREACH
-                | libc::ENOPROTOOPT
-                | libc::EPERM
+            libc::EPROTO | libc::EHOSTUNREACH | libc::ENETUNREACH | libc::ENOPROTOOPT | libc::EPERM
         )
     )
 }
@@ -217,6 +223,7 @@ fn tune_wan_tcp(tcp: &TcpStream) {
 
 struct Worker {
     cfg: Config,
+    previous_rtt: Duration,
     tls: Tls,
     expected_alpns: Vec<Vec<u8>>,
     ring: PeerRingEndpoint,
@@ -302,6 +309,7 @@ pub(super) fn run(
 ) {
     let is_client = matches!(cfg.mode, Mode::Dial { .. });
     let mut w = Worker {
+        previous_rtt: Duration::ZERO,
         ring_rx: Vec::with_capacity(64),
         ring_staged: VecDeque::with_capacity(64),
         cfg,
@@ -315,6 +323,7 @@ pub(super) fn run(
     };
     let mut backoff = FIRST_RETRY;
     loop {
+        let attempt_started = Instant::now();
         let tcp = if let Some(l) = &listener {
             w.accept(l)
         } else if let Some((_, _, Some(queue))) = &w.pool {
@@ -335,8 +344,22 @@ pub(super) fn run(
             coord.mark_offline(idx);
         }
         w.drop_staged();
+        if let Some(us) = w
+            .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .socket
+            .rtt_us
+        {
+            w.previous_rtt = Duration::from_micros(u64::from(us));
+        }
         w.stat(|s| {
             s.online = false;
+            s.socket.rtt_us = None;
+            s.socket.unacked = None;
+            s.socket.not_sent_bytes = None;
+            s.socket.deferred = false;
+            s.socket.ack_wait_ms = None;
             s.wan_local = None;
             s.wan_peer = None;
             s.negotiated_alpn = None;
@@ -358,14 +381,34 @@ pub(super) fn run(
             if before != generation {
                 backoff = FIRST_RETRY;
             }
-            if w.delay(backoff).is_err() {
+            let fast = w.recovery_dial() && reason == End::Io;
+            let pause = if fast {
+                RECOVERY_SPACING
+                    .saturating_sub(attempt_started.elapsed())
+                    .max(Duration::from_millis(50))
+            } else {
+                backoff
+            };
+            if w.delay(pause).is_err() {
                 break;
             }
-            backoff = (backoff * 2).min(MAX_RETRY);
+            backoff = if fast {
+                FIRST_RETRY
+            } else {
+                (backoff * 2).min(MAX_RETRY)
+            };
         }
     }
 }
 impl Worker {
+    fn recovery_dial(&self) -> bool {
+        self.link.load(Ordering::Acquire) >> 1 != 0
+            && self
+                .pool
+                .as_ref()
+                .is_some_and(|(idx, pool, _)| *idx == 0 && pool.recovering.load(Ordering::Acquire))
+    }
+
     fn drop_staged(&mut self) {
         let n = self.ring_staged.len();
         while let Some(f) = self.ring_staged.pop_front() {
@@ -385,6 +428,16 @@ impl Worker {
         watch_local: bool,
         until: Instant,
     ) -> Result<(i16, bool)> {
+        let ([ready, _], local) = self.poll_network([net, -1], events, watch_local, until)?;
+        Ok((ready, local))
+    }
+    fn poll_network(
+        &self,
+        net: [RawFd; 2],
+        events: i16,
+        watch_local: bool,
+        until: Instant,
+    ) -> Result<([i16; 2], bool)> {
         let mut fds = [
             libc::pollfd {
                 fd: self.wake.as_raw_fd(),
@@ -401,21 +454,27 @@ impl Worker {
                 revents: 0,
             },
             libc::pollfd {
-                fd: net,
+                fd: net[0],
+                events,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: net[1],
                 events,
                 revents: 0,
             },
         ];
         let timeout = until
             .saturating_duration_since(Instant::now())
-            .as_millis()
+            .as_nanos()
+            .div_ceil(1_000_000)
             .min(i32::MAX as u128) as i32;
-        // The descriptors remain owned by the single worker for the duration
-        // of poll. libc writes only the three initialized pollfd structures.
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) };
+        let count = if net[1] < 0 { 3 } else { 4 };
+        // The worker owns these descriptors and all count entries are initialized.
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), count, timeout) };
         if n < 0 {
             return if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                Ok((0, false))
+                Ok(([0, 0], false))
             } else {
                 Err(End::Io)
             };
@@ -423,10 +482,10 @@ impl Worker {
         if fds[0].revents != 0 {
             return Err(End::Stopped);
         }
-        if fds[1].revents & libc::POLLNVAL != 0 || fds[2].revents & libc::POLLNVAL != 0 {
+        if fds[1..].iter().any(|fd| fd.revents & libc::POLLNVAL != 0) {
             return Err(End::Io);
         }
-        Ok((fds[2].revents, fds[1].revents != 0))
+        Ok(([fds[2].revents, fds[3].revents], fds[1].revents != 0))
     }
     fn discard(&mut self) -> bool {
         self.drop_staged();
@@ -498,31 +557,69 @@ impl Worker {
             Some(s) => s,
             None => self.cfg.socket().map_err(|_| End::Io)?,
         };
-        let deadline = Instant::now() + CONNECT;
-        match sock.connect(&peer.into()) {
-            Ok(()) => {}
-            Err(e) if blocked(&e) || e.raw_os_error() == Some(libc::EINPROGRESS) => loop {
-                if Instant::now() >= deadline {
-                    return Err(End::Io);
+        // Both in-progress and immediately connected sockets report POLLOUT.
+        let start = |s: Socket| match s.connect(&peer.into()) {
+            Ok(()) => Some(s),
+            Err(e) if blocked(&e) || e.raw_os_error() == Some(libc::EINPROGRESS) => Some(s),
+            Err(_) => None,
+        };
+        let now = Instant::now();
+        // A single previously authenticated pool slot can sample reachability
+        // during a bounded outage. Initial dials keep the normal deadline.
+        let recovery = self.recovery_dial();
+        let deadline = now
+            + if recovery {
+                recovery_timeout(self.previous_rtt)
+            } else {
+                CONNECT
+            };
+        let mut until = (now + HEDGE_AFTER).min(deadline);
+        let mut sockets = [start(sock), None];
+        while sockets.iter().any(Option::is_some) {
+            let fds = sockets
+                .each_ref()
+                .map(|s| s.as_ref().map_or(-1, AsRawFd::as_raw_fd));
+            let (events, local) = self.poll_network(fds, libc::POLLOUT, true, until)?;
+            if local {
+                self.discard();
+            }
+            // Prefer the original when both completed in the same poll. Returning
+            // drops the other socket before session() creates any TLS state.
+            for (i, event) in events.into_iter().enumerate() {
+                if event == 0 {
+                    continue;
                 }
-                let (net, local) = self.poll(sock.as_raw_fd(), libc::POLLOUT, true, deadline)?;
-                if local {
-                    self.discard();
+                let socket = sockets[i].take().expect("polled TCP dial");
+                if !matches!(socket.take_error(), Ok(None)) {
+                    continue;
                 }
-                if net != 0 {
-                    if sock.take_error().map_err(|_| End::Io)?.is_some() {
-                        return Err(End::Io);
+                let tcp: TcpStream = socket.into();
+                if tcp.peer_addr().ok() == Some(peer) {
+                    if i == 1 {
+                        self.stat(|s| s.syn_hedge_wins += 1);
                     }
-                    break;
+                    return Ok(tcp);
                 }
-            },
-            Err(_) => return Err(End::Io),
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                self.stat(|s| s.connect_timeouts += 1);
+                break;
+            }
+            if now >= until && sockets[0].is_some() {
+                until = deadline;
+                self.stat(|s| s.slow_connects += 1);
+                if self.cfg.syn_hedge && !recovery {
+                    // Same interface and local IP. A failed backup must never
+                    // cancel the primary or reset the three-second deadline.
+                    if let Ok(backup) = self.cfg.socket() {
+                        self.stat(|s| s.syn_hedges += 1);
+                        sockets[1] = start(backup);
+                    }
+                }
+            }
         }
-        let tcp: TcpStream = sock.into();
-        if tcp.peer_addr().map_err(|_| End::Io)? != peer {
-            return Err(End::Io);
-        }
-        Ok(tcp)
+        Err(End::Io)
     }
     fn session(&mut self, mut tcp: TcpStream) -> End {
         if !tcp
@@ -636,16 +733,86 @@ impl Worker {
             s.online = true;
             s.wan_local = Some(local);
             s.wan_peer = Some(peer);
-            s.peer_since = Some(Instant::now());
+            let now = Instant::now();
+            s.peer_since = Some(now);
+            if let Some(at) = s.socket.stalled_at.take() {
+                s.socket.last_recovery_ms = Some(now.duration_since(at).as_millis() as u64);
+            }
             s.negotiated_alpn = negotiated_alpn;
         });
         self.link.store((local_gen << 1) | 1, Ordering::Release);
-        Ok(if let Some((idx, coord, _)) = &self.pool {
+        let generation = if let Some((idx, coord, _)) = &self.pool {
             coord.mark_online(*idx)
         } else {
             local_gen
-        })
+        };
+        self.ring.notify_engine();
+        Ok(generation)
     }
+
+    #[cfg(target_os = "linux")]
+    fn sample_tcp(
+        &self,
+        tcp: &TcpStream,
+        watch: &mut crate::progress::Watch,
+        now: Instant,
+        last_rx: Instant,
+    ) -> Result<()> {
+        let Some(sample) = crate::progress::Sample::read(tcp) else {
+            *watch = Default::default();
+            if let Some((idx, pool, _)) = &self.pool {
+                pool.resume(*idx);
+            }
+            self.stat(|s| {
+                s.socket.rtt_us = None;
+                s.socket.unacked = None;
+                s.socket.not_sent_bytes = None;
+                s.socket.deferred = false;
+                s.socket.ack_wait_ms = None;
+            });
+            return Ok(());
+        };
+        let obs = watch.observe(now, sample);
+        let deferred = self.pool.as_ref().is_some_and(|(idx, pool, _)| {
+            if obs.advanced {
+                pool.acknowledged(*idx, now);
+            }
+            if let Some(since) = obs.delayed_since {
+                pool.defer_if_alternate(*idx, since, now, obs.stalled)
+            } else {
+                pool.resume(*idx);
+                false
+            }
+        });
+        let outage = !deferred
+            && obs.stalled
+            && obs.wait >= Duration::from_millis(1200)
+            && now.saturating_duration_since(last_rx) >= Duration::from_secs(1)
+            && self
+                .pool
+                .as_ref()
+                .is_some_and(|(idx, pool, _)| pool.reserve_recovery_slot(*idx, now));
+        let retire = (deferred && obs.stalled) || outage;
+        self.stat(|s| {
+            let slot = &mut s.socket;
+            slot.rtt_us = (sample.rtt_us != 0).then_some(sample.rtt_us);
+            slot.unacked = Some(sample.unacked);
+            slot.not_sent_bytes = Some(sample.not_sent);
+            slot.deferred = deferred;
+            slot.ack_wait_ms = Some(obs.wait.as_millis() as u64);
+            if retire {
+                slot.stalled_at = Some(now);
+                slot.stalls += 1;
+                slot.last_stall_ms = slot.ack_wait_ms;
+                slot.last_recovery_ms = None;
+            }
+        });
+        if retire {
+            return Err(End::Io);
+        }
+        Ok(())
+    }
+
     fn drive(
         &mut self,
         conn: &mut SessionConn,
@@ -660,6 +827,8 @@ impl Worker {
         let mut ready = [0; 2];
         let mut ready_n = 0;
         let mut generation = 0;
+        #[cfg(target_os = "linux")]
+        let (mut watch, mut next_sample) = (crate::progress::Watch::default(), start);
         let mut frame = Decoder::new(self.cfg.max_record);
         let mut batch = Vec::with_capacity(TLS_FRAGMENT.max(self.cfg.max_record + 2));
         let (mut net, mut local_ready) = (libc::POLLOUT, false);
@@ -739,6 +908,11 @@ impl Worker {
                 }
             }
             if generation != 0 {
+                #[cfg(target_os = "linux")]
+                if now >= next_sample {
+                    self.sample_tcp(tcp, &mut watch, now, last_rx)?;
+                    next_sample = now + crate::progress::INTERVAL;
+                }
                 for i in 0..BATCH {
                     match frame.read(conn)? {
                         Some(n) => {
@@ -819,6 +993,10 @@ impl Worker {
             } else {
                 last + IDLE
             };
+            #[cfg(target_os = "linux")]
+            if generation != 0 {
+                end = end.min(next_sample);
+            }
             if listen && generation != 0 {
                 end = end.min(last_rx + LISTEN_RX_IDLE);
             }
@@ -904,4 +1082,15 @@ impl Decoder {
         self.since = None;
         Ok(Some(n))
     }
+}
+
+#[test]
+fn recovery_connect_limit_allows_the_previous_round_trip() {
+    assert_eq!(recovery_timeout(Duration::ZERO), CONNECT);
+    assert_eq!(
+        recovery_timeout(Duration::from_millis(30)),
+        Duration::from_millis(150)
+    );
+    assert!(recovery_timeout(Duration::from_millis(300)) > Duration::from_millis(300));
+    assert_eq!(recovery_timeout(Duration::from_secs(3)), CONNECT);
 }

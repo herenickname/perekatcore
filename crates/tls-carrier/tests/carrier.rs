@@ -143,6 +143,7 @@ impl Pki {
             peer_cert_sha256: None,
             alpn: None,
             fingerprint: Fingerprint::Firefox,
+            syn_hedge: false,
             max_record: 1500,
         }
     }
@@ -476,6 +477,36 @@ fn stalled_handshake_and_partial_frame_have_deadlines_and_shutdown_interrupts_wa
     b.c.shutdown().unwrap();
 }
 #[test]
+fn syn_hedge_stops_at_tcp_even_if_tls_stalls() {
+    let p = Pki::new();
+    let listener = std::net::TcpListener::bind((LOCAL, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut cfg = p.client(listener.local_addr().unwrap());
+    cfg.syn_hedge = true;
+    let client = node(cfg);
+    let mut connection = None;
+    wait(|| {
+        connection = listener.accept().ok();
+        connection.is_some()
+    });
+    let (mut tcp, _) = connection.unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut first = [0];
+    tcp.read_exact(&mut first).unwrap();
+    assert_eq!(first, [0x16]); // TLS handshake record; deliberately withhold the reply.
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    let status = client.c.status();
+    assert_eq!(status.connect_attempts, 1);
+    assert_eq!(status.slow_connects, 0);
+    assert_eq!(status.syn_hedges, 0);
+    assert_eq!(status.connect_timeouts, 0);
+}
+
+#[test]
 fn rejects_out_of_range_limits_and_invalid_alpn_or_non_loopback_bind() {
     let p = Pki::new();
     let mut cfg = p.server(0);
@@ -487,6 +518,13 @@ fn rejects_out_of_range_limits_and_invalid_alpn_or_non_loopback_bind() {
     cfg.alpn = None;
     cfg.bind = ([192, 0, 2, 1], 0).into();
     assert!(cfg.validate().is_err());
+    let mut listener = p.server(0);
+    listener.syn_hedge = true;
+    assert!(listener.validate().is_err());
+    let mut client = p.client((LOCAL, 443).into());
+    client.syn_hedge = true;
+    client.bind.set_port(12345);
+    assert!(client.validate().is_err());
 }
 
 #[test]
@@ -525,7 +563,10 @@ fn nonreading_authenticated_peer_backpressures_and_shutdown_remains_bounded() {
         }
         thread::sleep(Duration::from_millis(1));
     }
-    assert!(backpressured, "bounded ring did not backpressure nonreading peer");
+    assert!(
+        backpressured,
+        "bounded ring did not backpressure nonreading peer"
+    );
     let t = Instant::now();
     b.c.shutdown().unwrap();
     assert!(t.elapsed() < Duration::from_secs(1));
@@ -606,21 +647,27 @@ fn pooled_ring_carrier_multiplexes_streams_and_survives_single_drop() {
     let (srv2, srv2_ring) = Carrier::start_ring_pooled(p.server(0), 2).unwrap();
     let dial_ring_stream = |addr: SocketAddr| {
         let mut ca = RootCertStore::empty();
-        for v in rustls_pemfile::certs(&mut BufReader::new(File::open(p.0.join("ca.pem")).unwrap())) {
+        for v in rustls_pemfile::certs(&mut BufReader::new(File::open(p.0.join("ca.pem")).unwrap()))
+        {
             ca.add(v.unwrap()).unwrap();
         }
-        let chain = rustls_pemfile::certs(&mut BufReader::new(File::open(p.0.join("client.pem")).unwrap()))
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        let key = rustls_pemfile::private_key(&mut BufReader::new(File::open(p.0.join("client.key")).unwrap()))
-            .unwrap()
-            .unwrap();
-        let mut cfg = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .unwrap()
-            .with_root_certificates(ca)
-            .with_client_auth_cert(chain, key)
-            .unwrap();
+        let chain = rustls_pemfile::certs(&mut BufReader::new(
+            File::open(p.0.join("client.pem")).unwrap(),
+        ))
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+        let key = rustls_pemfile::private_key(&mut BufReader::new(
+            File::open(p.0.join("client.key")).unwrap(),
+        ))
+        .unwrap()
+        .unwrap();
+        let mut cfg =
+            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_root_certificates(ca)
+                .with_client_auth_cert(chain, key)
+                .unwrap();
         cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         let tcp = TcpStream::connect(addr).unwrap();
         tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -715,8 +762,8 @@ fn firefox_fingerprint_emits_authentic_wire_client_hello() {
     assert_eq!(
         ext_ids,
         vec![
-            0x0000, 0x0017, 0xff01, 0x000a, 0x000b, 0x0023, 0x0010, 0x0005, 0x0022, 0x0033,
-            0x002b, 0x000d, 0x002d, 0x001c, 0xfe0d
+            0x0000, 0x0017, 0xff01, 0x000a, 0x000b, 0x0023, 0x0010, 0x0005, 0x0022, 0x0033, 0x002b,
+            0x000d, 0x002d, 0x001c, 0xfe0d
         ]
     );
     assert_eq!(rsl, Some(0x4001));

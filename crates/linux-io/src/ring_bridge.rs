@@ -90,13 +90,8 @@ impl EventFd {
         {
             let mut buf = [0u8; 64];
             loop {
-                let n = unsafe {
-                    libc::read(
-                        self.fd.as_raw_fd(),
-                        buf.as_mut_ptr().cast(),
-                        buf.len(),
-                    )
-                };
+                let n =
+                    unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
                 if n <= 0 {
                     break;
                 }
@@ -152,7 +147,10 @@ impl QueueInner {
     }
 
     fn take_buf(&mut self, len: usize) -> Vec<u8> {
-        let mut buf = self.pool.pop().unwrap_or_else(|| Vec::with_capacity(len.max(2048)));
+        let mut buf = self
+            .pool
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(len.max(2048)));
         buf.clear();
         if buf.capacity() < len {
             buf.reserve(len - buf.capacity());
@@ -284,7 +282,11 @@ impl HalfRing {
             self.bytes.store(inner.bytes, Ordering::Release);
         }
         if drained > 0 && was_high {
-            if let Some(w) = self.tx_space_wake.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            if let Some(w) = self
+                .tx_space_wake
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
             {
                 w.wake();
             }
@@ -344,7 +346,12 @@ impl HalfRing {
             inner.closed = true;
         }
         self.rx_wake.wake();
-        if let Some(w) = self.tx_space_wake.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if let Some(w) = self
+            .tx_space_wake
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
             w.wake();
         }
     }
@@ -529,6 +536,12 @@ impl AsRawFd for RingEndpoint {
 }
 
 impl PeerRingEndpoint {
+    /// Wake the engine after a transport state change even if there is no
+    /// payload yet. The normal empty pop drains the eventfd notification.
+    pub fn notify_engine(&self) {
+        self.tx.rx_wake.wake();
+    }
+
     #[inline]
     pub fn send(&self, generation: u64, data: &[u8]) -> io::Result<()> {
         self.tx.push(generation, data)
@@ -550,7 +563,11 @@ impl PeerRingEndpoint {
     }
 
     pub fn set_rx_space_wake(&self, wake: Arc<dyn WakerSignal>) {
-        *self.rx.tx_space_wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake);
+        *self
+            .rx
+            .tx_space_wake
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(wake);
     }
 
     pub fn discard_except_generation(&self, generation: Option<u64>) -> usize {
@@ -582,6 +599,24 @@ mod tests {
     use super::*;
     use crate::wait_readable;
     use std::time::Duration;
+
+    #[test]
+    fn carrier_wakeup_is_drained_even_without_payload() {
+        let (eng, peer) = RingBridge::new_eventfd_pair(4, 1024).unwrap();
+        let mut ready = [false];
+        let mut out = Vec::new();
+        peer.notify_engine();
+        wait_readable(&[eng.as_fd()], &mut ready, Duration::ZERO).unwrap();
+        assert!(ready[0]);
+        assert_eq!(eng.pop_batch(&mut out, 4), 0);
+        wait_readable(&[eng.as_fd()], &mut ready, Duration::ZERO).unwrap();
+        assert!(!ready[0]);
+        peer.send(3, b"record").unwrap();
+        wait_readable(&[eng.as_fd()], &mut ready, Duration::ZERO).unwrap();
+        assert!(ready[0]);
+        assert_eq!(eng.pop_batch(&mut out, 4), 1);
+        assert_eq!(out[0].data, b"record");
+    }
 
     #[test]
     fn roundtrip_batch_recycle_and_backpressure() {

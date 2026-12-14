@@ -10,6 +10,7 @@
   "floor_outer_mtu": 1200,
   "rekey_seconds": 120,
   "stats_file": "/run/perekat/client-stats.json",
+  "dashboard_listen": "127.0.0.1:8787",
   "paths": [
     {
       "name": "quic443",

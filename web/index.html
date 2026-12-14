@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Perekat · Обзор</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23090b0e'/%3E%3Cpath d='M4 23L13 9H19L10 23ZM14 23L23 9H29L20 23Z' fill='%238dbdff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="#overview" aria-label="Perekat, обзор">
+        <svg width="34" height="28" viewBox="0 0 34 28" aria-hidden="true">
+          <path fill="currentColor" d="M0 24 11 5q.6-1 2-1h6L8 23q-.6 1-2 1zM14 24 25 5q.6-1 2-1h6L22 23q-.6 1-2 1z"/>
+        </svg>Perekat
+      </a>
+      <nav aria-label="Разделы">
+        <a href="#overview" aria-current="page">Обзор</a>
+        <a href="#paths">Каналы</a>
+        <a href="#services">Сервисы</a>
+        <a href="#events">События</a>
+      </nav>
+      <div class="live">
+        <span class="dot"></span><span id="feed" role="status">Подключение</span>
+        <time id="clock"></time>
+        <button id="pause" class="icon" title="Приостановить обновление" aria-label="Приостановить обновление" aria-pressed="false">
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3v10M11 3v10" stroke="currentColor" stroke-width="2.5"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <noscript>Для просмотра графиков включите JavaScript.</noscript>
+    <p id="notice" role="status">Ожидаем первый снимок клиента…</p>
+    <section id="overview" hidden>
+      <div class="hero">
+        <div>
+          <div class="eyebrow"><span id="tun"></span><span id="uptime"></span></div>
+          <h1 id="condition"></h1>
+          <p id="summary"></p>
+        </div>
+        <div id="topology" aria-label="Пути между клиентом и сервером"></div>
+      </div>
+    </section>
+    <section id="paths" hidden>
+      <div class="title-row"><h1>Каналы</h1><span id="available"></span></div>
+      <div id="path-tabs" class="path-tabs"></div>
+      <div id="path-info"></div>
+    </section>
+
+    <section id="traffic" hidden aria-label="История трафика">
+      <div class="chart-top">
+        <div class="modes" aria-label="Показатель">
+          <button data-mode="speed" aria-pressed="true">Трафик</button>
+          <button data-mode="rtt" aria-pressed="false">Задержка</button>
+        </div>
+        <div class="ranges" aria-label="Интервал графика">
+          <button data-range="1" aria-pressed="true">1 мин</button>
+          <button data-range="5" aria-pressed="false">5 мин</button>
+          <button data-range="15" aria-pressed="false">15 мин</button>
+        </div>
+      </div>
+      <div class="metrics" id="metrics"></div>
+      <div id="plot" tabindex="0" role="img" aria-label="График. Для просмотра значений используйте стрелки влево и вправо.">
+        <svg id="chart" aria-hidden="true"></svg>
+        <div id="crosshair" hidden></div>
+        <div id="tooltip" hidden></div>
+        <p id="empty-chart" hidden></p>
+      </div>
+    </section>
+    <section id="channels" hidden>
+      <div class="section-title"><h2>Каналы</h2><a href="#paths">Подробнее <span>↗</span></a></div>
+      <div id="path-list"></div>
+    </section>
+    <section id="services" hidden>
+      <div class="title-row"><h1>Сервисы</h1><span>С запуска клиента</span></div>
+      <div id="services-body"></div>
+    </section>
+    <section id="events" hidden>
+      <div class="title-row"><h1>События</h1><span>За 15 минут</span></div>
+      <div id="events-body"></div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <span id="version">Perekat</span><span id="footnote"></span>
+  </footer>
+</body>
+</html>

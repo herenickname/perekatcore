@@ -31,7 +31,13 @@ impl Health {
     pub(super) fn record(&mut self, sent: Instant, arrived: Instant, size: u16, ttl: Duration) {
         self.record_inner(sent, arrived, size, ttl, false);
     }
-    pub(super) fn record_cross(&mut self, sent: Instant, arrived: Instant, size: u16, ttl: Duration) {
+    pub(super) fn record_cross(
+        &mut self,
+        sent: Instant,
+        arrived: Instant,
+        size: u16,
+        ttl: Duration,
+    ) {
         self.record_inner(sent, arrived, size, ttl, true);
     }
     fn record_inner(
@@ -117,17 +123,18 @@ impl Health {
         }
     }
     pub(super) fn eligible(&self, now: Instant) -> bool {
-        self.last
-            .is_some_and(|(_, at)| now.saturating_duration_since(at) <= self.lease())
-            && self.admission == Admission::Qualified
+        self.recent_receipt(now) && self.admission == Admission::Qualified
+    }
+    pub(super) fn recent_receipt(&self, now: Instant) -> bool {
+        self.last.is_some_and(|(_, at)| {
+            now.checked_duration_since(at)
+                .is_some_and(|elapsed| elapsed <= self.lease())
+        })
     }
     /// A fresh binding can forward on its first size proof. When a known
     /// binding loses its lease or returns two slow receipts, it must requalify.
     pub(super) fn nondegraded(&self, now: Instant) -> bool {
-        self.admission != Admission::Recovering
-            && self
-                .last
-                .is_some_and(|(_, at)| now.saturating_duration_since(at) <= self.lease())
+        self.admission != Admission::Recovering && self.recent_receipt(now)
     }
 }
 

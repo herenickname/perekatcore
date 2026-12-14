@@ -1,7 +1,8 @@
-use perekat_dns::{DnsConfig, DnsForwarder};
+use perekat_dns::{DnsConfig, DnsForwarder, DnsPolicy, DnsView, DnsViewStats};
 use std::{
     io::{self, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream, UdpSocket},
+    net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket},
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -164,8 +165,37 @@ fn udp_tc_retries_tcp_and_honours_client_edns_limit() {
             assert_eq!(read_frame(&mut c), reply(&q, false, 730, b'A'));
         }
         t.join().unwrap();
+        let stats = f.stats().primary;
+        assert_eq!(stats.queries, if limit.is_some() { 1 } else { 2 });
+        assert_eq!(stats.tcp_retries, 1);
+        assert_eq!(stats.upstream_errors, 0);
         f.close().unwrap();
     }
+}
+
+#[test]
+fn failed_tcp_retry_counts_one_upstream_error_and_preserves_tc() {
+    let (up, listener) = fake();
+    let f = DnsForwarder::start(&config(up.local_addr().unwrap())).unwrap();
+    let client = udp_client(&f);
+    client.send(&question(1, None)).unwrap();
+    let mut b = [0; 2048];
+    let (n, src) = up.recv_from(&mut b).unwrap();
+    up.send_to(&reply(&b[..n], true, 0, 0), src).unwrap();
+    let mut tcp = accept(&listener);
+    assert_eq!(read_frame(&mut tcp), b[..n]);
+    drop(tcp);
+    assert_ne!(recv(&client)[2] & 2, 0);
+    assert_eq!(
+        f.stats().primary,
+        DnsViewStats {
+            queries: 1,
+            upstream_queries: 1,
+            tcp_retries: 1,
+            upstream_errors: 1,
+            ..Default::default()
+        }
+    );
 }
 
 #[test]
@@ -274,6 +304,7 @@ fn malformed_unsupported_requests_are_local_errors() {
         up.recv_from(&mut [0; 100]).unwrap_err().kind(),
         io::ErrorKind::WouldBlock
     );
+    assert_eq!(f.stats().primary.queries, 0);
     f.close().unwrap();
 }
 
@@ -325,7 +356,175 @@ fn cache_serves_repeat_queries_within_ttl_and_rewrites_txid() {
         up.recv_from(&mut b).unwrap_err().kind(),
         io::ErrorKind::WouldBlock
     );
+    assert_eq!(
+        serde_json::to_value(f.stats()).unwrap(),
+        serde_json::json!({
+            "primary": {
+                "queries": 2, "cache_hits": 1, "upstream_errors": 0,
+                "stale_replies": 0, "tcp_retries": 0, "upstream_queries": 1, "coalesced": 0
+            },
+            "secondary": null, "udp_overflow": 0, "tcp_overflow": 0
+        })
+    );
     f.close().unwrap();
+}
+
+#[test]
+fn cache_isolates_dns_flags_and_edns_contexts() {
+    let (up, _) = fake();
+    let mut cfg = config(up.local_addr().unwrap());
+    cfg.cache_ttl_secs = 60;
+    let f = DnsForwarder::start(&cfg).unwrap();
+    let c = udp_client(&f);
+    let plain = question(1, None);
+    let mut lower_case = plain.clone();
+    lower_case[13..16].make_ascii_lowercase();
+    let mut no_rd = plain.clone();
+    no_rd[2] &= !1;
+    let mut checking_disabled = plain.clone();
+    checking_disabled[3] |= 0x10;
+    let mut authenticated_data = plain.clone();
+    authenticated_data[3] |= 0x20;
+    let edns_do = question(2, Some(1232));
+    let mut edns = edns_do.clone();
+    edns[QUESTION_END + 7] = 0;
+    let variants = [
+        plain,
+        lower_case,
+        no_rd,
+        checking_disabled,
+        authenticated_data,
+        edns,
+        edns_do,
+        question(3, Some(4096)),
+    ];
+    let mut b = [0; 2048];
+    for (i, q) in variants.iter().enumerate() {
+        c.send(q).unwrap();
+        let (n, src) = up
+            .recv_from(&mut b)
+            .expect("a new query variant needs its own answer");
+        assert_eq!(&b[2..n], &q[2..]);
+        up.send_to(&reply(&b[..n], false, 8, i as u8), src).unwrap();
+        assert_eq!(recv(&c), reply(q, false, 8, i as u8));
+    }
+    let expected_hits = variants.len() as u64;
+    for (i, mut q) in variants.into_iter().enumerate() {
+        q[0] = 0x77;
+        c.send(&q).unwrap();
+        assert_eq!(recv(&c), reply(&q, false, 8, i as u8));
+    }
+    assert_eq!(f.stats().primary.cache_hits, expected_hits);
+}
+
+#[test]
+fn edns_options_do_not_enter_the_shared_cache() {
+    let (up, _) = fake();
+    let mut cfg = config(up.local_addr().unwrap());
+    cfg.cache_ttl_secs = 60;
+    let f = DnsForwarder::start(&cfg).unwrap();
+    let c = udp_client(&f);
+    let plain = question(1, Some(1232));
+    let mut cookie = plain.clone();
+    cookie[QUESTION_END + 10] = 12;
+    cookie.extend_from_slice(&[0, 10, 0, 8, 1, 2, 3, 4, 5, 6, 7, 8]);
+    let mut b = [0; 2048];
+    for (i, q) in [&cookie, &cookie, &plain, &plain, &cookie]
+        .into_iter()
+        .enumerate()
+    {
+        c.send(q).unwrap();
+        let (n, src) = up
+            .recv_from(&mut b)
+            .expect("EDNS options must bypass the shared cache");
+        let mut answer = reply(&b[..n], false, 8, i as u8);
+        if i == 2 {
+            // Even an ordinary request can receive response-specific EDNS metadata.
+            answer[11] = 1;
+            answer.extend_from_slice(&[0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 6, 0, 15, 0, 2, 0, 3]);
+        }
+        up.send_to(&answer, src).unwrap();
+        answer[..2].copy_from_slice(&q[..2]);
+        assert_eq!(recv(&c), answer);
+    }
+    c.send(&plain).unwrap();
+    assert_eq!(recv(&c), reply(&plain, false, 8, 3));
+    assert_eq!(f.stats().primary.cache_hits, 1);
+}
+
+#[test]
+fn stale_replies_require_a_matching_dnssec_context() {
+    let (up, _) = fake();
+    let mut cfg = config(up.local_addr().unwrap());
+    cfg.cache_ttl_secs = 1;
+    cfg.timeout_ms = 120;
+    let f = DnsForwarder::start(&cfg).unwrap();
+    let c = udp_client(&f);
+    let mut plain = question(1, Some(1232));
+    plain[QUESTION_END + 7] = 0;
+    c.send(&plain).unwrap();
+    let mut b = [0; 2048];
+    let (n, src) = up.recv_from(&mut b).unwrap();
+    up.send_to(&reply(&b[..n], false, 8, b'A'), src).unwrap();
+    assert_eq!(recv(&c)[7], 1);
+    thread::sleep(Duration::from_millis(1100));
+    c.send(&question(2, Some(1232))).unwrap();
+    let missing = recv(&c);
+    assert_eq!(
+        missing[3] & 15,
+        2,
+        "DO query must not receive the stale non-DO answer"
+    );
+    assert_eq!(missing[7], 0);
+    plain[1] = 3;
+    c.send(&plain).unwrap();
+    let stale = recv(&c);
+    assert_eq!(stale[..2], [0, 3]);
+    assert_eq!(stale[7], 1);
+    assert_eq!(f.stats().primary.stale_replies, 1);
+    assert_eq!(f.stats().primary.upstream_errors, 2);
+}
+
+#[test]
+fn stats_follow_the_selected_view_and_exclude_local_policy_replies() {
+    struct Policy;
+    impl DnsPolicy for Policy {
+        fn select(&self, _: IpAddr, name: &str, _: u16) -> DnsView {
+            match name {
+                "www.test" => DnsView::Primary,
+                "alt.test" => DnsView::Secondary,
+                _ => DnsView::NoData,
+            }
+        }
+    }
+    let (primary, _) = fake();
+    let (secondary, _) = fake();
+    let cfg = config(primary.local_addr().unwrap());
+    let mut alt = config(secondary.local_addr().unwrap());
+    alt.cache_ttl_secs = 60;
+    let f = DnsForwarder::start_with_policy(&cfg, Some(&alt), Arc::new(Policy)).unwrap();
+    let c = udp_client(&f);
+    let mut q = question(1, None);
+    for (name, up) in [(b"www", &primary), (b"alt", &secondary)] {
+        q[13..16].copy_from_slice(name);
+        c.send(&q).unwrap();
+        let mut b = [0; 2048];
+        let (n, src) = up.recv_from(&mut b).unwrap();
+        up.send_to(&reply(&b[..n], false, 8, b'A'), src).unwrap();
+        assert_eq!(recv(&c)[7], 1);
+    }
+    c.send(&q).unwrap();
+    assert_eq!(recv(&c)[7], 1);
+    q[13..16].copy_from_slice(b"off");
+    c.send(&q).unwrap();
+    assert_eq!(recv(&c)[7], 0);
+
+    let stats = f.stats();
+    assert_eq!(stats.primary.queries, 1);
+    assert_eq!(stats.primary.cache_hits, 0);
+    let secondary = stats.secondary.unwrap();
+    assert_eq!(secondary.queries, 2);
+    assert_eq!(secondary.cache_hits, 1);
 }
 
 #[test]
@@ -363,6 +562,16 @@ fn cache_serves_stale_when_upstream_refresh_fails() {
         r2[QUESTION_END + 9],
     ]);
     assert_eq!(stale_ttl, 15);
+    assert_eq!(
+        f.stats().primary,
+        DnsViewStats {
+            queries: 2,
+            upstream_queries: 2,
+            upstream_errors: 1,
+            stale_replies: 1,
+            ..Default::default()
+        }
+    );
     f.close().unwrap();
 }
 
@@ -419,13 +628,18 @@ fn nxdomain_zero_ttl_and_empty_nodata_evict_stale_cache_while_servfail_keeps_it(
         let expected_second_rcode = second[3] & 15;
         up.send_to(&std::mem::take(&mut second), src).unwrap();
         assert_eq!(recv(&c)[3] & 15, expected_second_rcode);
+        assert_eq!(f.stats().primary.upstream_errors, 0);
 
         // 3. Upstream now goes silent (timeout). Authoritative negative/zero-TTL must NOT
         // revive the old cached record, whereas transient SERVFAIL keeps stale fallback.
         c.send(&question(0x1003, None)).unwrap();
         let r3 = recv(&c);
         if mode == "servfail" {
-            assert_eq!(r3[3] & 15, 0, "transient SERVFAIL must preserve stale cache");
+            assert_eq!(
+                r3[3] & 15,
+                0,
+                "transient SERVFAIL must preserve stale cache"
+            );
             assert_eq!(r3[7], 1);
         } else {
             assert_eq!(

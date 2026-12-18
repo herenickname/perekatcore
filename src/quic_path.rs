@@ -577,13 +577,14 @@ enum SlotEvent {
         conn: Connection,
         ctrl_send: SendStream,
         ctrl_recv: RecvStream,
+        first_dgram: Option<Bytes>,
+        is_ecmp: bool,
     },
     ServerStandby {
         conn: Connection,
         ctrl_send: SendStream,
         ctrl_recv: RecvStream,
     },
-    LegacyReplace(Connection),
     ChallengerEvaluated(ChallengerResult),
     ChallengerFailed,
 }
@@ -1144,7 +1145,6 @@ async fn forward_multi(
     let mut rotation = RotationPolicy::default();
     let mut challenger_in_flight = false;
     let active_incoming = Arc::new(AtomicUsize::new(0));
-    let server_recovering = Arc::new(AtomicBool::new(false));
     let is_server = matches!(mode, Mode::Listen { .. });
     let server_peer_ip = match mode {
         Mode::Listen { peer_ip } => *peer_ip,
@@ -1257,11 +1257,16 @@ async fn forward_multi(
                 };
                 let ev = slot_event_tx.clone();
                 let counter = Arc::clone(&active_incoming);
-                let rec_flag = Arc::clone(&server_recovering);
                 counter.fetch_add(1, Ordering::AcqRel);
                 tokio::spawn(async move {
-                    if let Ok(Ok(conn)) = time::timeout(HANDSHAKE, connecting).await {
-                        handle_server_secondary_incoming_with_flag(conn, rec_flag, ev).await;
+                    tokio::select! {
+                        biased;
+                        _ = ev.closed() => {}
+                        accepted = time::timeout(HANDSHAKE, connecting) => {
+                            if let Ok(Ok(conn)) = accepted {
+                                handle_server_secondary_incoming(conn, ev).await;
+                            }
+                        }
                     }
                     counter.fetch_sub(1, Ordering::AcqRel);
                 });
@@ -1281,17 +1286,49 @@ async fn forward_multi(
                             peer_tx_loss_pm = peer_loss_pm;
                         }
                     }
-                    SlotEvent::ServerPromote { conn, ctrl_send, ctrl_recv } => {
+                    SlotEvent::ServerPromote {
+                        conn,
+                        ctrl_send,
+                        ctrl_recv,
+                        first_dgram,
+                        is_ecmp,
+                    } => {
                         let new_id = *next_slot_id;
                         *next_slot_id += 1;
-                        let ctrl_tx = spawn_ctrl_io(new_id, ctrl_send, ctrl_recv, slot_event_tx.clone());
-                        let new_slot = LiveSlot::new(new_id, conn, None, fallback_port, Some(ctrl_tx));
+                        let ctrl_tx =
+                            spawn_ctrl_io(new_id, ctrl_send, ctrl_recv, slot_event_tx.clone());
+                        let new_slot =
+                            LiveSlot::new(new_id, conn, None, fallback_port, Some(ctrl_tx));
                         let old = std::mem::replace(&mut primary, new_slot);
                         spawn_drain_slot(old, drain_tx.clone());
+                        if !is_ecmp {
+                            if let Some(old_sec) = secondary.take() {
+                                spawn_drain_slot(old_sec, drain_tx.clone());
+                                shared.secondary_online.store(false, Ordering::Release);
+                            }
+                        }
                         peer_tx_loss_pm = 0;
                         pending = None;
-                        counts.ecmp_rotations += 1;
-                        shared.refresh(&primary.conn, primary.local_port, counts, 0, 0, secondary.is_some());
+                        if is_ecmp {
+                            counts.ecmp_rotations += 1;
+                        }
+                        if let Some(packet) = first_dgram {
+                            if !packet.is_empty() && packet.len() <= RECEIVE_CAP {
+                                if bridge.send(generation, &packet).is_ok() {
+                                    counts.rx_records += 1;
+                                } else {
+                                    counts.dropped_local += 1;
+                                }
+                            }
+                        }
+                        shared.refresh(
+                            &primary.conn,
+                            primary.local_port,
+                            counts,
+                            0,
+                            0,
+                            secondary.is_some(),
+                        );
                     }
                     SlotEvent::ServerStandby { conn, ctrl_send, ctrl_recv } => {
                         let new_id = *next_slot_id;
@@ -1302,14 +1339,6 @@ async fn forward_multi(
                             spawn_drain_slot(old_sec, drain_tx.clone());
                         }
                         shared.secondary_online.store(true, Ordering::Release);
-                    }
-                    SlotEvent::LegacyReplace(conn) => {
-                        spawn_drain_slot(primary, drain_tx.clone());
-                        if let Some(sec) = secondary.take() {
-                            spawn_drain_slot(sec, drain_tx.clone());
-                        }
-                        legacy_replacement = Some((conn, None, fallback_port));
-                        return legacy_replacement;
                     }
                     SlotEvent::ChallengerFailed => {
                         challenger_in_flight = false;
@@ -1553,7 +1582,6 @@ async fn forward_multi(
             }
             _ = telemetry.tick() => {
                 let now = Instant::now();
-                server_recovering.store(shared.recovering.load(Ordering::Acquire), Ordering::Release);
                 let stats = primary.conn.stats();
                 primary.loss_win.update(now, stats.path.sent_packets, stats.path.lost_packets);
                 let local_loss_pm = primary.loss_win.loss_pm();
@@ -1622,18 +1650,23 @@ async fn forward_multi(
     legacy_replacement
 }
 
-async fn handle_server_secondary_incoming_with_flag(
+async fn handle_server_secondary_incoming(
     conn: Connection,
-    recovering: Arc<AtomicBool>,
     events: mpsc::Sender<SlotEvent>,
 ) {
     if conn.max_datagram_size().is_none() {
         conn.close(1u32.into(), b"DATAGRAM support required");
         return;
     }
-    let Ok(Ok((mut send, mut recv))) =
-        time::timeout(Duration::from_secs(2), conn.open_bi()).await
-    else {
+    let opened = tokio::select! {
+        biased;
+        _ = events.closed() => {
+            conn.close(0u32.into(), b"server reset");
+            return;
+        }
+        res = time::timeout(Duration::from_secs(2), conn.open_bi()) => res,
+    };
+    let Ok(Ok((mut send, mut recv))) = opened else {
         conn.close(0u32.into(), b"ctrl timeout");
         return;
     };
@@ -1647,6 +1680,7 @@ async fn handle_server_secondary_incoming_with_flag(
         .await
         .is_err()
     {
+        conn.close(0u32.into(), b"hello failed");
         return;
     }
 
@@ -1654,23 +1688,36 @@ async fn handle_server_secondary_incoming_with_flag(
     loop {
         let cmd = tokio::select! {
             biased;
+            _ = events.closed() => {
+                conn.close(0u32.into(), b"server reset");
+                return;
+            }
             frame = time::timeout(Duration::from_secs(4), read_ctrl_frame(&mut recv)) => {
                 match frame {
                     Ok(Some(f)) => f,
                     _ => {
-                        if !probed && recovering.load(Ordering::Acquire) {
-                            let _ = events.send(SlotEvent::LegacyReplace(conn)).await;
-                        } else {
-                            conn.close(0u32.into(), b"challenger idle");
-                        }
+                        conn.close(0u32.into(), b"challenger idle");
                         return;
                     }
                 }
             }
             dgram = conn.read_datagram(), if !probed => {
                 match dgram {
-                    Ok(pkt) if parse_probe_datagram(&pkt).is_none() && recovering.load(Ordering::Acquire) => {
-                        let _ = events.send(SlotEvent::LegacyReplace(conn)).await;
+                    Ok(pkt) if parse_probe_datagram(&pkt).is_none() => {
+                        // A live non-probe datagram on an un-probed authenticated QUIC
+                        // connection is a fresh client primary reconnect (never a challenger).
+                        if let Err(mpsc::error::SendError(SlotEvent::ServerPromote { conn, .. })) = events
+                            .send(SlotEvent::ServerPromote {
+                                conn,
+                                ctrl_send: send,
+                                ctrl_recv: recv,
+                                first_dgram: Some(pkt),
+                                is_ecmp: false,
+                            })
+                            .await
+                        {
+                            conn.close(0u32.into(), b"server reset");
+                        }
                         return;
                     }
                     Ok(_) => continue,
@@ -1680,13 +1727,17 @@ async fn handle_server_secondary_incoming_with_flag(
         };
 
         match cmd.kind {
-            CtrlKind::ProbeReq => {
+            CtrlKind::ProbeReq if !probed => {
                 probed = true;
                 let count = cmd.a.clamp(4, 32);
                 let max_dgram = conn.max_datagram_size().unwrap_or(1100);
                 let before_lost = conn.stats().path.lost_packets;
                 let mut sent = 0u16;
                 for seq in 0..count {
+                    if events.is_closed() {
+                        conn.close(0u32.into(), b"server reset");
+                        return;
+                    }
                     let pkt = build_probe_datagram(seq, count, max_dgram);
                     if conn.send_datagram(Bytes::from(pkt)).is_ok() {
                         sent += 1;
@@ -1704,31 +1755,59 @@ async fn handle_server_secondary_incoming_with_flag(
                     .await
                     .is_err()
                 {
+                    conn.close(0u32.into(), b"probe done failed");
                     return;
                 }
             }
-            CtrlKind::Promote => {
-                let _ = write_ctrl_frame(&mut send, CtrlFrame::promote_ack()).await;
-                let _ = events
+            CtrlKind::Telemetry if !probed => {
+                // Un-probed Telemetry means the client already considers this slot primary.
+                if let Err(mpsc::error::SendError(SlotEvent::ServerPromote { conn, .. })) = events
                     .send(SlotEvent::ServerPromote {
                         conn,
                         ctrl_send: send,
                         ctrl_recv: recv,
+                        first_dgram: None,
+                        is_ecmp: false,
                     })
-                    .await;
+                    .await
+                {
+                    conn.close(0u32.into(), b"server reset");
+                }
                 return;
             }
-            CtrlKind::Standby => {
-                let _ = events
+            CtrlKind::Promote if probed => {
+                let _ = write_ctrl_frame(&mut send, CtrlFrame::promote_ack()).await;
+                if let Err(mpsc::error::SendError(SlotEvent::ServerPromote { conn, .. })) = events
+                    .send(SlotEvent::ServerPromote {
+                        conn,
+                        ctrl_send: send,
+                        ctrl_recv: recv,
+                        first_dgram: None,
+                        is_ecmp: true,
+                    })
+                    .await
+                {
+                    conn.close(0u32.into(), b"server reset");
+                }
+                return;
+            }
+            CtrlKind::Standby if probed => {
+                if let Err(mpsc::error::SendError(SlotEvent::ServerStandby { conn, .. })) = events
                     .send(SlotEvent::ServerStandby {
                         conn,
                         ctrl_send: send,
                         ctrl_recv: recv,
                     })
-                    .await;
+                    .await
+                {
+                    conn.close(0u32.into(), b"server reset");
+                }
                 return;
             }
-            _ => {}
+            _ => {
+                conn.close(0u32.into(), b"unexpected ctrl");
+                return;
+            }
         }
     }
 }
@@ -1908,5 +1987,78 @@ mod loopback_tests {
         assert_eq!(srv_got[0].data.as_slice(), b"after-rotation-c2s");
         assert_eq!(cli_got.len(), 1);
         assert_eq!(cli_got[0].data.as_slice(), b"after-rotation-s2c");
+    }
+
+    #[test]
+    fn server_promotes_fresh_client_primary_without_recovering_flag() {
+        let (cli_id, srv_id) = test_identities();
+        let srv_path = loopback_path("127.0.0.1:0".parse().unwrap(), None, None);
+        let (mut srv, srv_ring) = QuicLink::start(&srv_path, Role::Server, Some(&srv_id)).unwrap();
+        let srv_addr = srv.local_addr();
+
+        let cli_path = loopback_path(
+            "127.0.0.1:0".parse().unwrap(),
+            Some(srv_addr),
+            Some("test.perekat.internal"),
+        );
+        // Client 1 establishes primary on the server.
+        let (mut cli1, _cli1_ring) =
+            QuicLink::start(&cli_path, Role::Client, Some(&cli_id)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            cli1.observed = cli1.link_state();
+            srv.observed = srv.link_state();
+            if cli1.observed.0 && srv.observed.0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(cli1.observed.0 && srv.observed.0);
+        // Keep cli1 alive so server's primary is still open and server.recovering == false,
+        // then start a fresh Client 2 (simulating client primary reconnect / recovery replacement).
+        let (mut cli2, cli2_ring) =
+            QuicLink::start(&cli_path, Role::Client, Some(&cli_id)).unwrap();
+        let deadline2 = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline2 {
+            cli2.observed = cli2.link_state();
+            if cli2.observed.0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(cli2.observed.0, "second client did not come online");
+
+        // Send a live datagram from cli2; server must promote cli2 immediately even with
+        // recovering == false and deliver both the first datagram and a reply back to cli2.
+        cli2.send(&cli2_ring, b"fresh-primary-hello").unwrap();
+        let mut srv_got = Vec::new();
+        let rx_deadline = Instant::now() + Duration::from_secs(3);
+        while srv_got.is_empty() && Instant::now() < rx_deadline {
+            srv_ring.pop_batch(&mut srv_got, 8);
+            if srv_got.is_empty() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert_eq!(srv_got.len(), 1, "server dropped first datagram from fresh primary");
+        assert_eq!(srv_got[0].data.as_slice(), b"fresh-primary-hello");
+
+        srv.observed = srv.link_state();
+        assert!(srv.observed.0);
+        srv.send(&srv_ring, b"server-reply-to-fresh").unwrap();
+        let mut cli2_got = Vec::new();
+        let reply_deadline = Instant::now() + Duration::from_secs(3);
+        while cli2_got.is_empty() && Instant::now() < reply_deadline {
+            cli2_ring.pop_batch(&mut cli2_got, 8);
+            if cli2_got.is_empty() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert_eq!(cli2_got.len(), 1, "fresh primary did not receive server reply");
+        assert_eq!(cli2_got[0].data.as_slice(), b"server-reply-to-fresh");
+        assert_eq!(
+            srv.status().ecmp_rotations,
+            0,
+            "fresh primary reconnect must not be counted as an ECMP rotation"
+        );
     }
 }

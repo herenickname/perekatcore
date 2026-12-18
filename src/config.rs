@@ -374,6 +374,69 @@ pub enum RebindDecision {
     Unchanged,
 }
 
+/// Resolve a path whose trailing components may not exist yet (for example,
+/// an uncreated install bundle directory). Resolves existing prefixes and
+/// symlinks while lexically collapsing `.` and `..` on non-existent tails.
+pub(crate) fn resolve_future_path(path: &Path) -> io::Result<PathBuf> {
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    use std::path::Component;
+
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut pending: VecDeque<OsString> = abs
+        .components()
+        .filter_map(|c| match c {
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => None,
+            Component::ParentDir => Some(OsString::from("..")),
+            Component::Normal(s) => Some(s.to_os_string()),
+        })
+        .collect();
+    let mut cur = PathBuf::from("/");
+    let mut hops = 0usize;
+    while let Some(part) = pending.pop_front() {
+        if part == ".." {
+            if cur.exists() {
+                if let Ok(canon) = cur.canonicalize() {
+                    cur = canon;
+                }
+            }
+            cur.pop();
+            continue;
+        }
+        cur.push(&part);
+        if let Ok(meta) = fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                hops += 1;
+                if hops > 40 {
+                    return Err(invalid("stats_file symlink loop"));
+                }
+                let link = fs::read_link(&cur)?;
+                if link.is_absolute() {
+                    cur = PathBuf::from("/");
+                } else {
+                    cur.pop();
+                }
+                let mut parts = Vec::new();
+                for c in link.components() {
+                    match c {
+                        Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+                        Component::ParentDir => parts.push(OsString::from("..")),
+                        Component::Normal(s) => parts.push(s.to_os_string()),
+                    }
+                }
+                for p in parts.into_iter().rev() {
+                    pending.push_front(p);
+                }
+            }
+        }
+    }
+    Ok(cur)
+}
+
 /// Check before each atomic replacement too. A missing output directory may
 /// later appear as an alias of the directory containing an input file.
 pub(crate) fn check_stats_target(target: &Path, inputs: &[PathBuf]) -> io::Result<()> {
@@ -383,15 +446,20 @@ pub(crate) fn check_stats_target(target: &Path, inputs: &[PathBuf]) -> io::Resul
     if inputs.iter().any(|input| input == target) {
         return Err(conflict());
     }
+    if let Ok(resolved) = resolve_future_path(target) {
+        if inputs.iter().any(|input| {
+            *input == resolved
+                || resolve_future_path(input).is_ok_and(|other| other == resolved)
+        }) {
+            return Err(conflict());
+        }
+    }
     let output = match fs::metadata(target) {
         Ok(meta) => meta,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             // A protected file can briefly disappear while being edited.
             // Resolve the pinned output directory independently of the leaf.
             if let (Some(parent), Some(name)) = (target.parent(), target.file_name()) {
-                // During first installation the bundle directory may not
-                // exist yet. Resolve its parent to catch e.g. a relative
-                // "../installed/perekatd" before publishing the bundle.
                 let resolved = parent
                     .canonicalize()
                     .or_else(|err| match (parent.parent(), parent.file_name()) {

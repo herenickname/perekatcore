@@ -54,6 +54,7 @@ const TCP_READ_CHUNK: usize = 64 * 1024;
 const PRECONNECT_WINDOW: u32 = 16 * 1024;
 const WINDOW_PROBE_INITIAL: Duration = Duration::from_millis(200);
 const WINDOW_PROBE_MAX: Duration = Duration::from_millis(500);
+const RX_ACTIVE_WINDOW: Duration = Duration::from_secs(2);
 
 #[cfg(target_os = "linux")]
 const SO_ORIGINAL_DST: libc::c_int = 80;
@@ -532,6 +533,7 @@ struct SentChunk {
     sent_at: Instant,
     retransmits: u8,
     sacked: bool,
+    avoid_path: bool,
     inflight: Option<(u8, usize)>,
 }
 
@@ -591,6 +593,7 @@ struct StreamEntry {
     rx_fin_delivered: bool,
     unacked_rx_pkts: u32,
     rx_delivered_since_ack: u32,
+    last_rx_at: Option<Instant>,
     last_rx_path: u8,
     last_rx_tx_seq: u32,
     last_ack_at: Instant,
@@ -660,6 +663,7 @@ impl StreamEntry {
             rx_fin_delivered: false,
             unacked_rx_pkts: 0,
             rx_delivered_since_ack: 0,
+            last_rx_at: None,
             last_rx_path: 0,
             last_rx_tx_seq: 0,
             last_ack_at: now,
@@ -722,6 +726,20 @@ impl StreamEntry {
             && self.peer_rwnd == 0
             && self.tx_next_offset != 0
             && (self.pending_tx_len() > 0 || !self.unacked.is_empty())
+    }
+
+    fn is_rx_active(&self, now: Instant) -> bool {
+        self.state != StreamState::Reset
+            && self.rx_fin_offset.is_none()
+            && (self.rx_buffered_bytes > 0
+                || !self.reorder.is_empty()
+                || self.unacked_rx_pkts > 0
+                || self.ack_due
+                || self
+                    .last_rx_at
+                    .is_some_and(|at| now.saturating_duration_since(at) < RX_ACTIVE_WINDOW)
+                || (self.rx_next_offset == 0
+                    && now.saturating_duration_since(self.created_at) < RX_ACTIVE_WINDOW))
     }
 
     fn is_done(&self) -> bool {
@@ -1214,6 +1232,19 @@ impl MuxCore {
                     continue;
                 }
                 if st.needs_window_probe() {
+                    // Release cwnd for any flight stranded past RTO while the
+                    // window remains closed, without disturbing fresh sends.
+                    for chunk in st.unacked.values_mut() {
+                        if chunk.inflight.is_some()
+                            && now.saturating_duration_since(chunk.sent_at)
+                                >= self.next_rto_for_path(chunk.path_id)
+                        {
+                            if let Some((pid, bytes)) = chunk.inflight.take() {
+                                self.ccs[usize::from(pid)].release_inflight(bytes);
+                            }
+                            chunk.avoid_path = false;
+                        }
+                    }
                     // Pending bytes may have been sent against a larger
                     // window. Wait for credit rather than repeatedly charging
                     // the path for data the receiver cannot currently store.
@@ -1288,7 +1319,7 @@ impl MuxCore {
                     // A previously blocked chunk or the remaining part of a
                     // repair split across MTUs has no new flight to time out.
                     if chunk.inflight.is_none() {
-                        to_retransmit.push_back((chunk.offset, chunk.tx_seq == 0, false));
+                        to_retransmit.push_back((chunk.offset, chunk.avoid_path, false));
                         continue;
                     }
                     let pid = usize::from(chunk.path_id);
@@ -1419,6 +1450,7 @@ impl MuxCore {
                                 c.path_id = new_path;
                                 c.sent_at = now;
                                 c.retransmits = c.retransmits.saturating_add(1);
+                                c.avoid_path = false;
                                 c.inflight = Some((new_path, n));
                             }
                             if let Some(old_seq) = old_seq_opt {
@@ -1427,8 +1459,10 @@ impl MuxCore {
                             }
                         }
                         if send_slice.len() < payload.len() {
-                            // Keep the original failed path as the one to avoid.
-                            // A sequence number is allocated only on actual send.
+                            // Only keep avoiding the original path when this
+                            // retry itself was migrating away from a failed
+                            // path, not when a healthy path split a frame due
+                            // to a smaller receive window or MTU.
                             let split_off = off + send_slice.len() as u64;
                             let rem = payload.slice(send_slice.len()..);
                             let mut st = entry_rc.borrow_mut();
@@ -1443,19 +1477,20 @@ impl MuxCore {
                                     offset: split_off,
                                     end: split_off + rem.len() as u64,
                                     tx_seq: 0,
-                                    path_id: old_path,
+                                    path_id: if avoid_old { old_path } else { new_path },
                                     data: rem,
                                     is_fin,
                                     sent_at: now,
                                     retransmits: 0,
                                     sacked: false,
+                                    avoid_path: avoid_old,
                                     inflight: None,
                                 },
                             );
                             // Send the missing suffix before later offsets to
                             // avoid creating a hole per packet on the standby.
                             if split_off < right {
-                                to_retransmit.push_front((split_off, true, false));
+                                to_retransmit.push_front((split_off, avoid_old, false));
                             }
                         }
                     } else {
@@ -1652,6 +1687,7 @@ impl MuxCore {
                     sent_at: now,
                     retransmits: 0,
                     sacked: false,
+                    avoid_path: false,
                     inflight: Some((path_id, n)),
                 },
             );
@@ -1665,6 +1701,54 @@ impl MuxCore {
         if budget == 0 && !self.tx_queue.is_empty() {
             self.tx_wake.notify_one();
         }
+    }
+
+    fn rx_water_level_for(
+        &self,
+        skip_id: Option<u32>,
+        extra: Option<(usize, usize)>,
+        now: Instant,
+    ) -> Option<usize> {
+        let max_win = self.split_cfg.max_stream_window_bytes;
+        let mut active = Vec::new();
+        for (&id, rc) in &self.streams {
+            if skip_id == Some(id) {
+                continue;
+            }
+            let st = rc.borrow();
+            if st.is_rx_active(now) {
+                active.push((st.rx_buffered_bytes, st.rx_window_cap(max_win)));
+            }
+        }
+        if let Some(pair) = extra {
+            active.push(pair);
+        }
+        if active.len() <= 1 {
+            return None;
+        }
+        Some(self.pool.rx_water_level(&active))
+    }
+
+    fn stream_receive_window(&self, st: &StreamEntry, now: Instant) -> u32 {
+        let max_win = self.split_cfg.max_stream_window_bytes;
+        let level = self.rx_water_level_for(
+            Some(st.id),
+            Some((st.rx_buffered_bytes, st.rx_window_cap(max_win))),
+            now,
+        );
+        st.receive_window_with_level(&self.pool, max_win, level)
+    }
+
+    fn initial_receive_window(&self, now: Instant) -> u32 {
+        let max_win = self.split_cfg.max_stream_window_bytes;
+        let level = self.rx_water_level_for(None, Some((0, max_win)), now);
+        let credit = match level {
+            Some(lvl) => max_win
+                .min(lvl.max(MAX_RECORD_MTU as usize))
+                .min(self.pool.limit.saturating_sub(self.pool.used()).max(MAX_RECORD_MTU as usize)),
+            None => max_win,
+        };
+        credit.min(u32::MAX as usize) as u32
     }
 
     // At a two-way cut the last part of a burst can reach the receiver
@@ -1695,7 +1779,7 @@ impl MuxCore {
             .min();
         let Some((_, path)) = alternate else { return };
         let mut frame = [0; crate::stream_wire::MP_ACK_BASE_LEN];
-        let window = st.receive_window(&self.pool, self.split_cfg.max_stream_window_bytes);
+        let window = self.stream_receive_window(st, now);
         if let Some(n) = encode_ack(
             &mut frame,
             st.id,
@@ -1715,23 +1799,39 @@ impl MuxCore {
 
     fn emit_due_acks(&mut self, force_scan: bool, now: Instant) {
         let mut wire_buf = [0u8; 512];
+        let max_win = self.split_cfg.max_stream_window_bytes;
+        let shared_level = self.rx_water_level_for(None, None, now);
         let ids: Vec<u32> = self.streams.keys().copied().collect();
         for id in ids {
             let Some(entry_rc) = self.streams.get(&id).cloned() else {
                 continue;
             };
-            let max_win = self.split_cfg.max_stream_window_bytes;
+            let level = {
+                let st = entry_rc.borrow();
+                if st.is_rx_active(now) {
+                    shared_level
+                } else {
+                    self.rx_water_level_for(
+                        Some(id),
+                        Some((st.rx_buffered_bytes, st.rx_window_cap(max_win))),
+                        now,
+                    )
+                }
+            };
             let (should_ack, used_open_retry) = {
                 let st = entry_rc.borrow();
-                let available = st.receive_window(&self.pool, max_win);
+                let available = st.receive_window_with_level(&self.pool, max_win, level);
                 let immediate = st.ack_due
                     || (st.last_advertised_rwnd == 0 && available > 0)
                     || (force_scan
                         && st.unacked_rx_pkts > 0
                         && now.saturating_duration_since(st.last_ack_at) >= ACK_DELAY)
                     || (force_scan
-                        && st.last_advertised_rwnd < 65_536
-                        && available >= 65_536
+                        && ((st.last_advertised_rwnd < 65_536 && available >= 65_536)
+                            || available
+                                >= st
+                                    .last_advertised_rwnd
+                                    .saturating_add(u32::from(MAX_RECORD_MTU)))
                         && now.saturating_duration_since(st.last_ack_at)
                             >= Duration::from_millis(100));
                 let open_retry = !immediate
@@ -1787,7 +1887,7 @@ impl MuxCore {
                 {
                     st.backup_ack = Some((now + BACKUP_ACK_IDLE, out_path));
                 }
-                let rwnd = st.receive_window(&self.pool, max_win);
+                let rwnd = st.receive_window_with_level(&self.pool, max_win, level);
                 let cum = if st.rx_fin_offset == Some(st.rx_next_offset) {
                     st.rx_next_offset.saturating_add(1)
                 } else {
@@ -1824,28 +1924,24 @@ impl MuxCore {
     }
 
     // Stream IDs increase monotonically within a peer boot. Keep a bounded
-    // record of recently closed IDs so a delayed OPEN cannot redial an
-    // origin after an error or create a second, abandoned short connection.
+    // record of recently closed IDs for the full half-close retention window
+    // so a delayed OPEN cannot redial an origin while FIN ACKs remain valid.
     fn closed_stream(&self, id: u32, now: Instant) -> Option<ClosedStream> {
         self.closed
             .get(id as usize % CLOSED_STREAM_SLOTS)
             .copied()
             .flatten()
-            .filter(|s| s.id == id && now.saturating_duration_since(s.at) < OPENING_TIMEOUT)
+            .filter(|s| s.id == id && now.saturating_duration_since(s.at) < HALF_CLOSE_TIMEOUT)
     }
 
     // The local TCP connection may already have closed cleanly when the
     // final ACK was lost. Confirm only a previously delivered EOF with
     // exactly this ID and offset. A reset or a new session invalidates it.
     fn ack_closed_fin(&mut self, id: u32, offset: u64, now: Instant) {
-        let Some(Some(record)) = self.closed.get(id as usize % CLOSED_STREAM_SLOTS) else {
+        let Some(record) = self.closed_stream(id, now) else {
             return;
         };
-        if record.id != id
-            || record.reset
-            || record.received_fin != Some(offset)
-            || now.saturating_duration_since(record.at) >= HALF_CLOSE_TIMEOUT
-        {
+        if record.reset || record.received_fin != Some(offset) {
             return;
         }
         let mut frame = [0; crate::stream_wire::MP_ACK_BASE_LEN];
@@ -1923,10 +2019,7 @@ impl MuxCore {
                     self.send_open_ok(stream_id, rwnd);
                     (StreamState::AwaitingOrigin, rwnd)
                 } else {
-                    (
-                        StreamState::Opening,
-                        self.split_cfg.max_stream_window_bytes as u32,
-                    )
+                    (StreamState::Opening, self.initial_receive_window(now))
                 };
                 let entry = Rc::new(RefCell::new(StreamEntry::new(
                     stream_id,
@@ -2026,6 +2119,9 @@ impl MuxCore {
                 if fin {
                     st.rx_fin_offset = Some(payload_end);
                 }
+                if !payload.is_empty() {
+                    st.last_rx_at = Some(now);
+                }
                 st.last_rx_path = path_id;
                 st.last_rx_tx_seq = tx_seq;
                 st.unacked_rx_pkts = st.unacked_rx_pkts.saturating_add(1);
@@ -2120,8 +2216,12 @@ impl MuxCore {
                         }
                     }
                     // An in-order frame may have only partly fit the receive
-                    // budget. Trim the acknowledged prefix before retrying,
-                    // retaining the original sequence mapping for its suffix.
+                    // budget. Trim the acknowledged prefix before retrying.
+                    // When this ACK unambiguously names this chunk's current
+                    // transmission, the receiver already discarded the suffix:
+                    // release its remaining flight so it retransmits as soon as
+                    // the window opens. A late ACK for an older transmission
+                    // keeps the fresher flight intact.
                     if st
                         .unacked
                         .first_key_value()
@@ -2131,13 +2231,29 @@ impl MuxCore {
                         let n = (data_cum - off) as usize;
                         chunk.data = chunk.data.slice(n..);
                         chunk.offset = data_cum;
-                        if let Some((pid, bytes)) = chunk.inflight.as_mut() {
-                            *bytes -= n;
-                            cc_ack_samples.push((*pid, n, None));
-                        }
-                        if chunk.tx_seq != 0 {
-                            st.tx_seq_index
-                                .insert((chunk.path_id, chunk.tx_seq), data_cum);
+                        let exact_send = sample_off == Some(off)
+                            && chunk.tx_seq != 0
+                            && acked_path_id == chunk.path_id
+                            && acked_tx_seq == chunk.tx_seq;
+                        if exact_send {
+                            if let Some((pid, bytes)) = chunk.inflight.take() {
+                                cc_ack_samples.push((pid, n, None));
+                                let rem = bytes.saturating_sub(n);
+                                if rem > 0 {
+                                    self.ccs[usize::from(pid)].release_inflight(rem);
+                                }
+                            }
+                            st.tx_seq_index.remove(&(chunk.path_id, chunk.tx_seq));
+                            chunk.avoid_path = false;
+                        } else {
+                            if let Some((pid, bytes)) = chunk.inflight.as_mut() {
+                                *bytes = bytes.saturating_sub(n);
+                                cc_ack_samples.push((*pid, n, None));
+                            }
+                            if chunk.tx_seq != 0 {
+                                st.tx_seq_index
+                                    .insert((chunk.path_id, chunk.tx_seq), data_cum);
+                            }
                         }
                         st.unacked.insert(data_cum, chunk);
                         self.pool.release(n, 0);
@@ -2166,14 +2282,41 @@ impl MuxCore {
                     for (path_id, tx_seq, sent_at) in sacked_meta {
                         st.record_acked_meta(path_id, tx_seq, sent_at);
                     }
-                    if !st.needs_window_probe() {
-                        st.window_probe = None;
-                    } else if st.window_probe.is_none() {
-                        for chunk in st.unacked.values_mut() {
-                            if let Some((pid, bytes)) = chunk.inflight.take() {
-                                self.ccs[usize::from(pid)].release_inflight(bytes);
+                    // If this ACK explicitly names a still-unacknowledged and
+                    // un-SACKed send (not past the SACK block limit), the peer
+                    // received and rejected it (e.g. shared buffer exhaustion).
+                    // Release only that rejected flight, leaving fresher sends
+                    // untouched when a zero window briefly closes and reopens.
+                    if let Some(off) = sample_off {
+                        let past_sack_cap = sack_count == MAX_SACKS
+                            && sacks[MAX_SACKS - 1]
+                                .start_rel
+                                .checked_add(sacks[MAX_SACKS - 1].len)
+                                .is_none_or(|end_rel| {
+                                    off >= cum_offset.saturating_add(u64::from(end_rel))
+                                });
+                        if !past_sack_cap {
+                            let mut remove_key = None;
+                            if let Some(chunk) = st.unacked.get_mut(&off) {
+                                if !chunk.sacked
+                                    && chunk.tx_seq != 0
+                                    && chunk.path_id == acked_path_id
+                                    && chunk.tx_seq == acked_tx_seq
+                                {
+                                    if let Some((pid, bytes)) = chunk.inflight.take() {
+                                        self.ccs[usize::from(pid)].release_inflight(bytes);
+                                    }
+                                    remove_key = Some((chunk.path_id, chunk.tx_seq));
+                                    chunk.avoid_path = false;
+                                }
+                            }
+                            if let Some(key) = remove_key {
+                                st.tx_seq_index.remove(&key);
                             }
                         }
+                    }
+                    if !st.needs_window_probe() {
+                        st.window_probe = None;
                     }
                     if st.tx_fin_sent
                         && st.unacked.is_empty()
@@ -2413,18 +2556,21 @@ impl MuxCore {
             if let Some(due) = st.fin_next_retry.filter(|_| st.unacked.is_empty()) {
                 min_wait = min_wait.min(due.saturating_duration_since(now));
             }
-            if st.window_open_retries > 0
-                && st.receive_window(&self.pool, self.split_cfg.max_stream_window_bytes) > 0
-            {
+            if st.window_open_retries > 0 && self.stream_receive_window(&st, now) > 0 {
                 let retry_due = st.last_ack_at + Duration::from_millis(120);
                 min_wait = min_wait.min(retry_due.saturating_duration_since(now));
             }
             if let Some(probe) = &st.window_probe {
                 min_wait = min_wait.min(probe.next.saturating_duration_since(now));
             } else if let Some(first) = st.unacked.values().next() {
-                let rto = self.next_rto_for_path(first.path_id);
-                let deadline = first.sent_at + rto;
-                min_wait = min_wait.min(deadline.saturating_duration_since(now));
+                let right = st.peer_cum_offset + u64::from(st.peer_rwnd);
+                if first.inflight.is_none() && first.offset < right {
+                    min_wait = min_wait.min(Duration::from_millis(1));
+                } else {
+                    let rto = self.next_rto_for_path(first.path_id);
+                    let deadline = first.sent_at + rto;
+                    min_wait = min_wait.min(deadline.saturating_duration_since(now));
+                }
             }
         }
         min_wait.max(Duration::from_micros(200))
@@ -2691,7 +2837,7 @@ fn open_split(core: Rc<RefCell<MuxCore>>, stream: TcpStream, dst_ip: Ipv4Addr, d
         let sid = c.alloc_stream_id();
         let tcp_rc = Rc::new(stream);
         let now = Instant::now();
-        let rwnd = c.split_cfg.max_stream_window_bytes as u32;
+        let rwnd = c.initial_receive_window(now);
         let entry = Rc::new(RefCell::new(StreamEntry::new(
             sid,
             Some(tcp_rc),
@@ -2859,7 +3005,13 @@ async fn server_connect_and_drive(
                     }
                     st.tcp = Some(Rc::new(stream));
                     st.state = StreamState::Established;
-                    st.last_activity = Instant::now();
+                    let now = Instant::now();
+                    st.last_activity = now;
+                    if bittorrent_interface.is_none() {
+                        let rwnd = c.stream_receive_window(&st, now);
+                        st.init_rwnd = rwnd;
+                        st.last_advertised_rwnd = rwnd;
+                    }
                     st.init_rwnd
                 };
                 if is_bittorrent {
@@ -3073,8 +3225,9 @@ async fn drive_stream_io(
             if drained_bytes > 0 {
                 let max_win = split_cfg.max_stream_window_bytes;
                 {
+                    let c = write_core.borrow();
                     let mut st = write_entry.borrow_mut();
-                    let new_rwnd = st.receive_window(&write_core.borrow().pool, max_win);
+                    let new_rwnd = c.stream_receive_window(&st, Instant::now());
                     if (st.last_advertised_rwnd == 0 && new_rwnd > 0)
                         || (st.last_advertised_rwnd < 65_536 && new_rwnd >= 65_536)
                         || new_rwnd >= st.last_advertised_rwnd.saturating_add(256 * 1024)
@@ -3082,7 +3235,7 @@ async fn drive_stream_io(
                     {
                         st.ack_due = true;
                         drop(st);
-                        write_core.borrow().tx_wake.notify_one();
+                        c.tx_wake.notify_one();
                     }
                 }
             }
@@ -3471,16 +3624,18 @@ mod tests {
             let n = encode_open(&mut frame, id, dst, 443, 4096).unwrap();
             c.handle_inbound(&core, &frame[..n], now + Duration::from_secs(2));
             assert!(c.streams.is_empty());
-            assert!(c.closed_stream(id, now + OPENING_TIMEOUT).is_none());
+            c.handle_inbound(&core, &frame[..n], now + Duration::from_secs(17));
+            assert!(c.streams.is_empty());
+            assert!(c.closed_stream(id, now + HALF_CLOSE_TIMEOUT).is_none());
             assert!(c
                 .closed_stream(id + CLOSED_STREAM_SLOTS as u32, now)
                 .is_none());
         }
-        assert_eq!(c.ctrl_out.len(), 1);
-        assert!(matches!(
-            decode(&c.ctrl_out[0].1),
-            Some(StreamFrame::Reset { stream_id: 8, .. })
-        ));
+        assert_eq!(c.ctrl_out.len(), 2);
+        assert!(c
+            .ctrl_out
+            .iter()
+            .all(|(_, f)| matches!(decode(f), Some(StreamFrame::Reset { stream_id: 8, .. }))));
         let n = encode_session_reset(&mut frame, 43).unwrap();
         c.handle_inbound(&core, &frame[..n], now + Duration::from_secs(3));
         assert!(c.closed.is_empty());
@@ -4632,5 +4787,419 @@ mod tests {
             }
             other => panic!("unexpected frame: {other:?}"),
         }
+    }
+
+    #[test]
+    fn partial_ack_over_tls_requeues_remainder_when_window_opens_without_late_ack_duplication() {
+        let (core, ring) = make_test_core(Role::Server);
+        let start = Instant::now();
+        {
+            let mut c = core.borrow_mut();
+            let p = c.shared_paths.snapshot(0);
+            c.shared_paths
+                .update(0, PathSnapshot { is_stream: true, ..p });
+            let mut st =
+                StreamEntry::new(7, None, StreamState::Established, None, 4096, 4096, start);
+            st.pending_tx.extend_from_slice(b"abcdef");
+            c.pool.charge_tx(6);
+            c.streams.insert(7, Rc::new(RefCell::new(st)));
+            c.tx_queue.push_back(7);
+            c.drive_tx(start);
+        }
+        let mut frames = vec![];
+        assert_eq!(ring.pop_batch(&mut frames, 4), 1);
+        let first_seq = match decode(&frames.pop().unwrap().data) {
+            Some(StreamFrame::Data {
+                offset: 0,
+                tx_seq,
+                payload: b"abcdef",
+                ..
+            }) => tx_seq,
+            other => panic!("unexpected initial frame: {other:?}"),
+        };
+
+        // Peer accepted 3 of 6 bytes on this exact transmission, with a non-zero rwnd
+        // (window expands by 60ms). Remainder must retransmit at 60ms, not wait for 400ms RTO.
+        let mut ack = [0u8; 64];
+        let t30 = start + Duration::from_millis(30);
+        let n = encode_ack(&mut ack, 7, 3, 0, 0, first_seq, 3, &[]).unwrap();
+        core.borrow_mut().handle_inbound(&core, &ack[..n], t30);
+        assert_eq!(core.borrow().ccs[0].inflight_bytes(), 0);
+
+        let t60 = start + Duration::from_millis(60);
+        let n = encode_ack(&mut ack, 7, 3, 4096, 0, first_seq, 0, &[]).unwrap();
+        core.borrow_mut().handle_inbound(&core, &ack[..n], t60);
+        core.borrow_mut().drive_retransmissions(t60);
+        assert_eq!(ring.pop_batch(&mut frames, 4), 1);
+        assert!(matches!(
+            decode(&frames.pop().unwrap().data),
+            Some(StreamFrame::Data {
+                offset: 3,
+                payload: b"def",
+                ..
+            })
+        ));
+
+        // Second check: partial ACK with immediate non-zero window AND late-ACK anti-duplication.
+        let (core2, ring2) = make_test_core(Role::Server);
+        {
+            let mut c = core2.borrow_mut();
+            let p = c.shared_paths.snapshot(0);
+            c.shared_paths
+                .update(0, PathSnapshot { is_stream: true, ..p });
+            let mut st =
+                StreamEntry::new(9, None, StreamState::Established, None, 4096, 4096, start);
+            st.pending_tx.extend_from_slice(b"abcdef");
+            c.pool.charge_tx(6);
+            c.streams.insert(9, Rc::new(RefCell::new(st)));
+            c.tx_queue.push_back(9);
+            c.drive_tx(start);
+        }
+        assert_eq!(ring2.pop_batch(&mut frames, 4), 1);
+        let old_seq = match decode(&frames.pop().unwrap().data) {
+            Some(StreamFrame::Data { tx_seq, .. }) => tx_seq,
+            other => panic!("unexpected frame: {other:?}"),
+        };
+        // Force an RTO retransmission creating a fresher send before the late ACK arrives.
+        let t_rto = start + Duration::from_millis(500);
+        core2.borrow_mut().drive_retransmissions(t_rto);
+        assert_eq!(ring2.pop_batch(&mut frames, 4), 1);
+        let fresher_seq = match decode(&frames.pop().unwrap().data) {
+            Some(StreamFrame::Data { tx_seq, .. }) => tx_seq,
+            other => panic!("unexpected retx frame: {other:?}"),
+        };
+        assert_ne!(old_seq, fresher_seq);
+
+        // Late partial ACK referencing old_seq arrives 10ms after fresher_seq was sent.
+        // It must trim the acked prefix without duplicating the fresher in-flight send.
+        let t_late = t_rto + Duration::from_millis(10);
+        let n = encode_ack(&mut ack, 9, 3, 4096, 0, old_seq, 3, &[]).unwrap();
+        core2.borrow_mut().handle_inbound(&core2, &ack[..n], t_late);
+        core2.borrow_mut().drive_retransmissions(t_late);
+        assert_eq!(
+            ring2.pop_batch(&mut frames, 4),
+            0,
+            "late ACK must not duplicate fresher send"
+        );
+    }
+
+    #[test]
+    fn window_limited_frame_split_keeps_tail_and_fin_on_healthy_path() {
+        let (core, ring) = make_test_core(Role::Server);
+        let start = Instant::now();
+        {
+            let mut c = core.borrow_mut();
+            let base = c.shared_paths.snapshot(0);
+            c.shared_paths = Arc::new(SharedPathTable::new(2));
+            c.shared_paths.update(
+                0,
+                PathSnapshot {
+                    state: 2,
+                    latency_cost_us: 10_000,
+                    srtt_us: 10_000,
+                    ..base
+                },
+            );
+            c.shared_paths.update(
+                1,
+                PathSnapshot {
+                    state: 2,
+                    latency_cost_us: 80_000,
+                    srtt_us: 80_000,
+                    ..base
+                },
+            );
+            let mut st =
+                StreamEntry::new(7, None, StreamState::Established, None, 4096, 4096, start);
+            st.pending_tx.extend_from_slice(b"abcdef");
+            st.tx_fin_queued = true;
+            c.pool.charge_tx(6);
+            c.streams.insert(7, Rc::new(RefCell::new(st)));
+            c.tx_queue.push_back(7);
+            c.drive_tx(start);
+        }
+        let mut frames = vec![];
+        assert_eq!(ring.pop_batch(&mut frames, 4), 1);
+        assert_eq!(frames[0].generation, 0);
+        let seq1 = match decode(&frames.pop().unwrap().data) {
+            Some(StreamFrame::Data { tx_seq, .. }) => tx_seq,
+            other => panic!("unexpected frame: {other:?}"),
+        };
+
+        // Peer rejects frame (rwnd = 0), then opens window by only 2 bytes so frame splits.
+        let mut ack = [0u8; 64];
+        let t1 = start + Duration::from_millis(10);
+        let n = encode_ack(&mut ack, 7, 0, 0, 0, seq1, 0, &[]).unwrap();
+        core.borrow_mut().handle_inbound(&core, &ack[..n], t1);
+
+        let t2 = start + Duration::from_millis(20);
+        let n = encode_ack(&mut ack, 7, 0, 2, 0, seq1, 0, &[]).unwrap();
+        core.borrow_mut().handle_inbound(&core, &ack[..n], t2);
+        core.borrow_mut().drive_retransmissions(t2);
+        assert_eq!(ring.pop_batch(&mut frames, 4), 1);
+        assert_eq!(frames[0].generation, 0);
+        let seq2 = match decode(&frames.pop().unwrap().data) {
+            Some(StreamFrame::Data {
+                offset: 0,
+                payload: b"ab",
+                fin: false,
+                tx_seq,
+                ..
+            }) => tx_seq,
+            other => panic!("unexpected split head: {other:?}"),
+        };
+
+        // Window expands to full: tail + FIN must stay on healthy fast path 0 with zero migrations.
+        let t3 = start + Duration::from_millis(30);
+        let n = encode_ack(&mut ack, 7, 2, 4096, 0, seq2, 2, &[]).unwrap();
+        core.borrow_mut().handle_inbound(&core, &ack[..n], t3);
+        core.borrow_mut().drive_retransmissions(t3);
+        assert_eq!(ring.pop_batch(&mut frames, 4), 1);
+        assert_eq!(
+            frames[0].generation, 0,
+            "tail and FIN must stay on healthy path 0"
+        );
+        assert!(matches!(
+            decode(&frames.pop().unwrap().data),
+            Some(StreamFrame::Data {
+                offset: 2,
+                payload: b"cdef",
+                fin: true,
+                ..
+            })
+        ));
+        assert_eq!(core.borrow().counters.path_migrations, 0);
+    }
+
+    #[test]
+    fn closed_stream_blocks_late_open_and_acks_fin_for_same_ttl() {
+        let (core, _ring) = make_test_core(Role::Server);
+        let now = Instant::now();
+        let dst = Ipv4Addr::new(192, 0, 2, 80);
+        let mut c = core.borrow_mut();
+        c.peer_boot_epoch = Some(99);
+        let mut st = StreamEntry::new(
+            7,
+            None,
+            StreamState::Established,
+            Some((dst, 443)),
+            4096,
+            4096,
+            now,
+        );
+        st.tx_fin_sent = true;
+        st.tx_fin_acked = true;
+        st.rx_next_offset = 10;
+        st.rx_fin_offset = Some(10);
+        st.rx_fin_delivered = true;
+        c.streams.insert(7, Rc::new(RefCell::new(st)));
+        c.sweep_completed(now);
+        assert!(c.streams.is_empty());
+
+        // At +17s (between OPENING_TIMEOUT=12s and HALF_CLOSE_TIMEOUT=30s):
+        // delayed OPEN must NOT reopen a stream, while repeat FIN must still be ACKed.
+        let t17 = now + Duration::from_secs(17);
+        let mut frame = [0u8; 32];
+        let n_open = encode_open(&mut frame, 7, dst, 443, 4096).unwrap();
+        c.handle_inbound(&core, &frame[..n_open], t17);
+        assert!(c.streams.is_empty(), "delayed OPEN at 17s must be ignored");
+        assert!(c.ctrl_out.is_empty());
+
+        let n_fin = encode_fin(&mut frame, 7, 10).unwrap();
+        c.handle_inbound(&core, &frame[..n_fin], t17);
+        let (_, ack) = c.ctrl_out.pop_front().expect("FIN ACK at 17s");
+        assert!(matches!(
+            decode(&ack),
+            Some(StreamFrame::Ack {
+                stream_id: 7,
+                cum_offset: 11,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn two_active_streams_split_shared_pool_without_overcommit_or_idle_starvation() {
+        let (core, _ring) = make_test_core(Role::Server);
+        let now = Instant::now();
+        {
+            let mut c = core.borrow_mut();
+            // Pool with ~86,434 bytes of common space (matching 115,244 total).
+            c.pool = buffer::Pool::new(115_244);
+            c.split_cfg.max_stream_window_bytes = 256 * 1024;
+            for id in [1u32, 2] {
+                let mut st = StreamEntry::new(
+                    id,
+                    None,
+                    StreamState::Established,
+                    None,
+                    256 * 1024,
+                    256 * 1024,
+                    now,
+                );
+                st.ack_due = true;
+                c.streams.insert(id, Rc::new(RefCell::new(st)));
+            }
+            c.emit_due_acks(false, now);
+        }
+        let mut advertised = HashMap::new();
+        while let Some((_, wire)) = core.borrow_mut().ctrl_out.pop_front() {
+            if let Some(StreamFrame::Ack {
+                stream_id, rwnd, ..
+            }) = decode(&wire)
+            {
+                advertised.insert(stream_id, rwnd as usize);
+            }
+        }
+        let w1 = advertised[&1];
+        let w2 = advertised[&2];
+        assert!(w1 > 0 && w2 > 0);
+        let common_budget = core.borrow().pool.limit - 2 * (core.borrow().pool.limit / 8);
+        assert!(
+            w1 + w2 <= common_budget,
+            "combined advertised windows ({w1} + {w2}) must not overcommit shared pool ({common_budget})"
+        );
+
+        // Stream 1 fills its entire advertised window; Stream 2 must still accept 100% of its window.
+        let s1 = core.borrow().streams[&1].clone();
+        let s2 = core.borrow().streams[&2].clone();
+        let payload1 = vec![0x11u8; w1];
+        let payload2 = vec![0x22u8; w2];
+        {
+            let mut c = core.borrow_mut();
+            let max_win = c.split_cfg.max_stream_window_bytes;
+            let got1 = s1.borrow_mut().receive_payload(&mut c.pool, max_win, 0, &payload1);
+            assert_eq!(got1, w1);
+            let got2 = s2.borrow_mut().receive_payload(&mut c.pool, max_win, 0, &payload2);
+            assert_eq!(
+                got2, w2,
+                "second active stream must accept its full advertised window without drops"
+            );
+            assert!(c.pool.used() <= c.pool.limit);
+        }
+
+        // Idle streams must NOT starve a single active stream.
+        let (core_idle, _ring_idle) = make_test_core(Role::Server);
+        let mut c = core_idle.borrow_mut();
+        c.pool = buffer::Pool::new(115_244);
+        c.split_cfg.max_stream_window_bytes = 256 * 1024;
+        let idle_since = now - RX_ACTIVE_WINDOW - Duration::from_secs(1);
+        for id in 10..20u32 {
+            let st = StreamEntry::new(
+                id,
+                None,
+                StreamState::Established,
+                None,
+                256 * 1024,
+                256 * 1024,
+                idle_since,
+            );
+            c.streams.insert(id, Rc::new(RefCell::new(st)));
+        }
+        let mut active = StreamEntry::new(
+            1,
+            None,
+            StreamState::Established,
+            None,
+            256 * 1024,
+            256 * 1024,
+            now,
+        );
+        active.last_rx_at = Some(now);
+        let active_rc = Rc::new(RefCell::new(active));
+        c.streams.insert(1, active_rc.clone());
+        let active_rwnd = c.stream_receive_window(&active_rc.borrow(), now) as usize;
+        assert_eq!(
+            active_rwnd, common_budget,
+            "idle clients must not shrink active stream window"
+        );
+    }
+
+    #[test]
+    fn brief_zero_window_reopen_does_not_retransmit_fresh_inflight_frame() {
+        let (core, ring) = make_test_core(Role::Server);
+        let start = Instant::now();
+        {
+            let mut c = core.borrow_mut();
+            let p = c.shared_paths.snapshot(0);
+            c.shared_paths.update(
+                0,
+                PathSnapshot {
+                    srtt_us: 30_000,
+                    ..p
+                },
+            );
+            let mut st =
+                StreamEntry::new(7, None, StreamState::Established, None, 4096, 4096, start);
+            st.pending_tx.extend_from_slice(&vec![0xAA; 1000]);
+            c.pool.charge_tx(1000);
+            c.streams.insert(7, Rc::new(RefCell::new(st)));
+            c.tx_queue.push_back(7);
+            c.drive_tx(start);
+        }
+        let mut frames = vec![];
+        assert_eq!(ring.pop_batch(&mut frames, 4), 1);
+        let seq1 = match decode(&frames.pop().unwrap().data) {
+            Some(StreamFrame::Data {
+                offset: 0, tx_seq, ..
+            }) => tx_seq,
+            other => panic!("unexpected frame 1: {other:?}"),
+        };
+
+        // At t=28ms, send a second fresh frame (2ms before frame 1's ACK arrives at 30ms RTT).
+        let t28 = start + Duration::from_millis(28);
+        {
+            let mut c = core.borrow_mut();
+            {
+                let mut st = c.streams[&7].borrow_mut();
+                st.pending_tx.extend_from_slice(&vec![0xBB; 1000]);
+            }
+            c.pool.charge_tx(1000);
+            c.tx_queue.push_back(7);
+            c.drive_tx(t28);
+        }
+        assert_eq!(ring.pop_batch(&mut frames, 4), 1);
+        let seq2 = match decode(&frames.pop().unwrap().data) {
+            Some(StreamFrame::Data {
+                offset: 1000,
+                tx_seq,
+                ..
+            }) => tx_seq,
+            other => panic!("unexpected frame 2: {other:?}"),
+        };
+
+        // At t=30ms: ACK for frame 1 arrives with rwnd=0 (frame 2 is still fresh in flight).
+        let mut ack = [0u8; 64];
+        let t30 = start + Duration::from_millis(30);
+        let n = encode_ack(&mut ack, 7, 1000, 0, 0, seq1, 1000, &[]).unwrap();
+        core.borrow_mut().handle_inbound(&core, &ack[..n], t30);
+
+        // At t=31ms (1ms later): window reopens to 4096. Frame 2 sent 3ms ago must NOT retransmit.
+        let t31 = start + Duration::from_millis(31);
+        let n = encode_ack(&mut ack, 7, 1000, 4096, 0, seq1, 0, &[]).unwrap();
+        core.borrow_mut().handle_inbound(&core, &ack[..n], t31);
+        core.borrow_mut().drive_retransmissions(t31);
+        assert_eq!(
+            ring.pop_batch(&mut frames, 4),
+            0,
+            "fresh in-flight frame must not be spuriously retransmitted on brief zero-window reopen"
+        );
+        assert_eq!(core.borrow().counters.retransmits, 0);
+
+        // Contrast: if the peer explicitly rejects frame 2 (acks seq2 at cum=1000, rwnd=0)
+        // and then opens the window, frame 2 MUST retransmit immediately.
+        let t45 = start + Duration::from_millis(45);
+        let n = encode_ack(&mut ack, 7, 1000, 0, 0, seq2, 0, &[]).unwrap();
+        core.borrow_mut().handle_inbound(&core, &ack[..n], t45);
+        let t46 = start + Duration::from_millis(46);
+        let n = encode_ack(&mut ack, 7, 1000, 4096, 0, seq2, 0, &[]).unwrap();
+        core.borrow_mut().handle_inbound(&core, &ack[..n], t46);
+        core.borrow_mut().drive_retransmissions(t46);
+        assert_eq!(ring.pop_batch(&mut frames, 4), 1);
+        assert!(matches!(
+            decode(&frames.pop().unwrap().data),
+            Some(StreamFrame::Data { offset: 1000, .. })
+        ));
+        assert_eq!(core.borrow().counters.retransmits, 1);
     }
 }

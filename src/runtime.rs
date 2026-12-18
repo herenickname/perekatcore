@@ -5180,9 +5180,9 @@ impl Engine {
         self.refresh_mtu(now)?;
         Ok(rebound)
     }
-    fn publish_stats(&mut self, now: Instant, running: bool) {
+    fn publish_stats(&mut self, now: Instant, running: bool) -> Option<u64> {
         if self.stats_writer.is_none() && self.dashboard.is_none() {
-            return;
+            return None;
         }
         if let Some(st) = self.split_tcp.as_mut() {
             st.stats_cached = st.worker.stats();
@@ -5300,12 +5300,14 @@ impl Engine {
             value["failover"] = serde_json::json!(standby.stats);
         }
         let snapshot = Arc::new(value);
-        if let Some(writer) = &self.stats_writer {
-            writer.publish(snapshot.clone(), running);
-        }
+        let seq = self
+            .stats_writer
+            .as_ref()
+            .map(|writer| writer.publish(snapshot.clone(), running));
         if let Some(dashboard) = &self.dashboard {
             dashboard.publish(now, snapshot);
         }
+        seq
     }
 }
 
@@ -5428,21 +5430,22 @@ pub fn run(mut cfg: Config, identity: Identity) -> Result<()> {
     let control = reload::Control::start(&mut e, inner_limit)
         .inspect_err(|_| eprintln!("reload unavailable"))
         .ok();
-    if let Some(socket) = std::env::var_os("NOTIFY_SOCKET") {
+    let start_now = Instant::now();
+    let initial_stats_seq = e.publish_stats(start_now, true);
+    e.next_stats = start_now + Duration::from_millis(500);
+    let mut pending_ready = if let Some(socket) = std::env::var_os("NOTIFY_SOCKET") {
         use std::os::{
             linux::net::SocketAddrExt,
-            unix::{
-                ffi::OsStrExt,
-                net::{SocketAddr, UnixDatagram},
-            },
+            unix::{ffi::OsStrExt, net::SocketAddr},
         };
         let addr = match socket.as_bytes().strip_prefix(b"@") {
             Some(name) => SocketAddr::from_abstract_name(name)?,
             None => SocketAddr::from_pathname(socket)?,
         };
-        e.publish_stats(Instant::now(), true);
-        UnixDatagram::unbound()?.send_to_addr(b"READY=1", &addr)?;
-    }
+        Some((addr, initial_stats_seq, start_now + Duration::from_millis(200)))
+    } else {
+        None
+    };
     while !stop.load(Ordering::Relaxed) {
         if let Some(ctrl) = &control {
             ctrl.apply(&mut e, &mut parity_buf);
@@ -5458,6 +5461,14 @@ pub fn run(mut cfg: Config, identity: Identity) -> Result<()> {
         }
         let now = Instant::now();
         e.tick(now, &mut plain, &mut out)?;
+        if let Some((addr, target_seq, ready_deadline)) = &pending_ready {
+            let settled = target_seq
+                .is_none_or(|seq| e.stats_writer.as_ref().is_none_or(|w| w.is_settled(seq)));
+            if settled || Instant::now() >= *ready_deadline {
+                std::os::unix::net::UnixDatagram::unbound()?.send_to_addr(b"READY=1", addr)?;
+                pending_ready = None;
+            }
+        }
         let pending_tun = e.tun.gso_pending();
         let pending_split = e.split_tcp.as_ref().is_some_and(|s| s.ring.rx_depth() > 0);
         let mut ready = [false; MAX_POLL_FDS];
@@ -5494,15 +5505,24 @@ pub fn run(mut cfg: Config, identity: Identity) -> Result<()> {
                 .iter()
                 .filter_map(|s| s.gre_lane.as_ref().and_then(GreLaneController::next_deadline))
                 .fold(deadline, Instant::min);
-            wait_readable(
-                &fds[..n],
-                &mut ready[..n],
-                if pending_tun || pending_split {
-                    Duration::ZERO
-                } else {
-                    deadline.saturating_duration_since(Instant::now())
-                },
-            )?;
+            let wait_timeout = if pending_tun || pending_split {
+                Duration::ZERO
+            } else {
+                let mut timeout = deadline.saturating_duration_since(Instant::now());
+                if pending_ready.is_some() {
+                    timeout = timeout.min(Duration::from_millis(1));
+                }
+                timeout
+            };
+            wait_readable(&fds[..n], &mut ready[..n], wait_timeout)?;
+        }
+        if let Some((addr, target_seq, ready_deadline)) = &pending_ready {
+            let settled = target_seq
+                .is_none_or(|seq| e.stats_writer.as_ref().is_none_or(|w| w.is_settled(seq)));
+            if settled || Instant::now() >= *ready_deadline {
+                std::os::unix::net::UnixDatagram::unbound()?.send_to_addr(b"READY=1", addr)?;
+                pending_ready = None;
+            }
         }
         if ready[n - 1] && e.link_events(Instant::now(), &mut out)? {
             continue;

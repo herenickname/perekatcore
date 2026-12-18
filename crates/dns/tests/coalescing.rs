@@ -528,3 +528,271 @@ fn reload_drains_old_batches_and_replaces_secondary() {
         .is_err());
     assert_eq!(receive(&send(&f, 1, &query(42))).0, answer(&query(42), 3));
 }
+
+#[test]
+fn unshareable_edns_waiters_fan_out_across_idle_workers_within_deadline() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    let up = Arc::new(socket(1));
+    let mut cfg = config(&up, 8);
+    cfg.timeout_ms = 440;
+    let f = DnsForwarder::start(&cfg).unwrap();
+
+    let stop_up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_parallel = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::new(AtomicUsize::new(0));
+    let up_clone = up.clone();
+    let stop_clone = stop_up.clone();
+    let in_flight_c = in_flight.clone();
+    let max_parallel_c = max_parallel.clone();
+    let seen_c = seen.clone();
+
+    up.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+    let responder = thread::spawn(move || {
+        let mut buf = [0u8; 2048];
+        let mut children = Vec::new();
+        while !stop_clone.load(Ordering::Acquire) {
+            let Ok((n, src)) = up_clone.recv_from(&mut buf) else {
+                continue;
+            };
+            let req = buf[..n].to_vec();
+            let count = seen_c.fetch_add(1, Ordering::AcqRel) + 1;
+            let cur = in_flight_c.fetch_add(1, Ordering::AcqRel) + 1;
+            max_parallel_c.fetch_max(cur, Ordering::AcqRel);
+            let sock = up_clone.clone();
+            let in_flight_t = in_flight_c.clone();
+            children.push(thread::spawn(move || {
+                thread::sleep(Duration::from_millis(120));
+                let mut resp = answer(&req, count as u8);
+                if count == 1 {
+                    // Add an EDNS option on the first reply so waiters must get private replies.
+                    resp[11] = 1;
+                    resp.extend_from_slice(&[0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 6, 0, 15, 0, 2, 0, 3]);
+                }
+                let _ = sock.send_to(&resp, src);
+                in_flight_t.fetch_sub(1, Ordering::AcqRel);
+            }));
+        }
+        for c in children {
+            let _ = c.join();
+        }
+    });
+
+    let clients: Vec<_> = (1..=6u16).map(|id| (id, send(&f, 1, &query(id)))).collect();
+    for (id, client) in clients {
+        let reply = receive(&client).0;
+        assert_eq!(reply[..2], id.to_be_bytes(), "mismatched txid for client {id}");
+        assert_eq!(
+            reply[3] & 15,
+            0,
+            "client {id} got error rcode {} instead of NOERROR",
+            reply[3] & 15
+        );
+        assert_eq!(reply[7], 1, "client {id} missing A answer");
+    }
+    stop_up.store(true, Ordering::Release);
+    responder.join().unwrap();
+    assert_eq!(seen.load(Ordering::Acquire), 6);
+    assert!(
+        max_parallel.load(Ordering::Acquire) >= 2,
+        "waiters did not fan out across free workers (max_parallel={})",
+        max_parallel.load(Ordering::Acquire)
+    );
+}
+
+#[test]
+fn shared_answer_checks_policy_once_per_ip_and_rechecks_next_group() {
+    use perekat_dns::{DnsPolicy, DnsView};
+    use std::net::IpAddr;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    struct DelayPolicy(AtomicUsize);
+    impl DnsPolicy for DelayPolicy {
+        fn select(&self, _: IpAddr, _: &str, _: u16) -> DnsView {
+            DnsView::Primary
+        }
+        fn observe(&self, _: IpAddr, _: &str, _: &[(Ipv4Addr, u32)]) -> io::Result<()> {
+            self.0.fetch_add(1, Ordering::AcqRel);
+            thread::sleep(Duration::from_millis(50));
+            Ok(())
+        }
+    }
+
+    let up = socket(1);
+    let mut cfg = config(&up, 4);
+    cfg.timeout_ms = 300;
+    let policy = Arc::new(DelayPolicy(AtomicUsize::new(0)));
+    let f = DnsForwarder::start_with_policy(&cfg, None, policy.clone()).unwrap();
+
+    // Ten coalesced queries from the same client IP on different ports & IDs.
+    let first = send(&f, 1, &query(1));
+    let (a, src) = receive(&up);
+    let rest: Vec<_> = (2..=10u16).map(|id| (id, send(&f, 1, &query(id)))).collect();
+    wait_for_queries(&f, 10);
+    up.send_to(&answer(&a, 44), src).unwrap();
+    assert_eq!(receive(&first).0, answer(&query(1), 44));
+    for (id, client) in rest {
+        assert_eq!(receive(&client).0, answer(&query(id), 44));
+    }
+    assert_eq!(policy.0.load(Ordering::Acquire), 1);
+
+    // A separate group for another question must repeat the policy check.
+    let mut q2 = query(21);
+    q2[13..16].copy_from_slice(b"api");
+    let c2 = send(&f, 1, &q2);
+    let (b, src2) = receive(&up);
+    up.send_to(&answer(&b, 45), src2).unwrap();
+    let r2 = receive(&c2).0;
+    assert_eq!(r2[..2], 21u16.to_be_bytes());
+    assert_eq!(r2[3] & 15, 0);
+    assert_eq!(policy.0.load(Ordering::Acquire), 2);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_policy_dedup_isolates_distinct_client_ips() {
+    use perekat_dns::{DnsPolicy, DnsView};
+    use std::net::IpAddr;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    struct PerIpPolicy(AtomicUsize);
+    impl DnsPolicy for PerIpPolicy {
+        fn select(&self, _: IpAddr, _: &str, _: u16) -> DnsView {
+            DnsView::Primary
+        }
+        fn observe(&self, client: IpAddr, _: &str, _: &[(Ipv4Addr, u32)]) -> io::Result<()> {
+            self.0.fetch_add(1, Ordering::AcqRel);
+            if client == IpAddr::V4(Ipv4Addr::LOCALHOST) {
+                Err(io::ErrorKind::PermissionDenied.into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let up = socket(1);
+    let cfg = config(&up, 4);
+    let policy = Arc::new(PerIpPolicy(AtomicUsize::new(0)));
+    let f = DnsForwarder::start_with_policy(&cfg, None, policy.clone()).unwrap();
+
+    let first = send(&f, 1, &query(1));
+    let (a, src) = receive(&up);
+    let denied = [send(&f, 1, &query(2)), send(&f, 1, &query(3))];
+    let allowed = [
+        (4u16, send(&f, 2, &query(4))),
+        (5u16, send(&f, 2, &query(5))),
+        (6u16, send(&f, 2, &query(6))),
+    ];
+    wait_for_queries(&f, 6);
+    up.send_to(&answer(&a, 77), src).unwrap();
+    for c in std::iter::once(first).chain(denied) {
+        let r = receive(&c).0;
+        assert_eq!(r[3] & 15, 2, "denied IP must get SERVFAIL");
+    }
+    for (id, c) in allowed {
+        assert_eq!(receive(&c).0, answer(&query(id), 77));
+    }
+    // Exactly one policy check per distinct IP.
+    assert_eq!(policy.0.load(Ordering::Acquire), 2);
+}
+
+#[test]
+fn stale_replies_are_not_counted_when_policy_denies_delivery() {
+    use perekat_dns::{DnsPolicy, DnsView};
+    use std::net::IpAddr;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    struct DenyAfterWarm(AtomicBool);
+    impl DnsPolicy for DenyAfterWarm {
+        fn select(&self, _: IpAddr, _: &str, _: u16) -> DnsView {
+            DnsView::Primary
+        }
+        fn observe(&self, client: IpAddr, _: &str, _: &[(Ipv4Addr, u32)]) -> io::Result<()> {
+            if self.0.load(Ordering::Acquire) && client == IpAddr::V4(Ipv4Addr::LOCALHOST) {
+                Err(io::ErrorKind::PermissionDenied.into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let up = socket(1);
+    let mut cfg = config(&up, 2);
+    cfg.cache_ttl_secs = 1;
+    cfg.timeout_ms = 200;
+    let policy = Arc::new(DenyAfterWarm(AtomicBool::new(false)));
+    let f = DnsForwarder::start_with_policy(&cfg, None, policy.clone()).unwrap();
+
+    let warm = send(&f, 1, &query(1));
+    let (orig, addr) = receive(&up);
+    up.send_to(&answer(&orig, 51), addr).unwrap();
+    assert_eq!(receive(&warm).0, answer(&query(1), 51));
+
+    thread::sleep(Duration::from_millis(1050));
+    policy.0.store(true, Ordering::Release);
+
+    let denied_client = send(&f, 1, &query(2));
+    receive(&up);
+    let reply = receive(&denied_client).0;
+    assert_eq!(reply[3] & 15, 2);
+    assert_eq!(f.stats().primary.stale_replies, 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stale_replies_counts_only_approved_recipient_in_shared_group() {
+    use perekat_dns::{DnsPolicy, DnsView};
+    use std::net::IpAddr;
+    use std::sync::Arc;
+
+    struct DenySecondIp;
+    impl DnsPolicy for DenySecondIp {
+        fn select(&self, _: IpAddr, _: &str, _: u16) -> DnsView {
+            DnsView::Primary
+        }
+        fn observe(&self, client: IpAddr, _: &str, _: &[(Ipv4Addr, u32)]) -> io::Result<()> {
+            if client == IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)) {
+                Err(io::ErrorKind::PermissionDenied.into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let up = socket(1);
+    let mut cfg = config(&up, 2);
+    cfg.cache_ttl_secs = 1;
+    cfg.timeout_ms = 200;
+    let f = DnsForwarder::start_with_policy(&cfg, None, Arc::new(DenySecondIp)).unwrap();
+
+    let warm = send(&f, 1, &query(1));
+    let (orig, addr) = receive(&up);
+    up.send_to(&answer(&orig, 61), addr).unwrap();
+    assert_eq!(receive(&warm).0, answer(&query(1), 61));
+
+    thread::sleep(Duration::from_millis(1050));
+    let ok_client = send(&f, 1, &query(2));
+    receive(&up);
+    let denied_client = send(&f, 2, &query(3));
+    wait_for_queries(&f, 3);
+
+    let r_ok = receive(&ok_client).0;
+    assert_eq!(r_ok[3] & 15, 0);
+    assert_eq!(r_ok[7], 1);
+    let r_denied = receive(&denied_client).0;
+    assert_eq!(r_denied[3] & 15, 2);
+    assert_eq!(f.stats().primary.stale_replies, 1);
+}

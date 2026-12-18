@@ -346,21 +346,72 @@ fn copy_assets(
     Ok(())
 }
 #[cfg(target_os = "linux")]
-fn check_install_stats(stats: &Path, staging: &Path, live: &Path) -> io::Result<()> {
-    // The installer runs from a different executable. Resolve relative
-    // outputs in both locations before either binary has to exist.
-    let protected = [staging.join("perekatd"), live.join("perekatd")];
-    for base in [staging, live] {
-        let target = base.join(stats);
-        if let Err(e) = crate::config::check_stats_target(&target, &protected) {
-            // A temporarily missing or inaccessible stats mount remains
-            // the writer's responsibility, just as in Config::load.
-            if e.kind() == io::ErrorKind::InvalidInput {
-                return Err(e);
+fn check_install_outputs(
+    outputs: &[&Path],
+    copied_names: &[&str],
+    staging: &Path,
+    live: &Path,
+) -> io::Result<()> {
+    // Check both staging and live bundle locations against the binary, config,
+    // all copied assets, the systemd unit, and sibling output paths before
+    // publishing the bundle directory.
+    let mut protected = Vec::new();
+    let mut push_bundle = |name: &str| {
+        for base in [staging, live] {
+            let p = base.join(name);
+            if let Ok(resolved) = crate::config::resolve_future_path(&p) {
+                if resolved != p {
+                    protected.push(resolved);
+                }
+            }
+            protected.push(p);
+        }
+    };
+    push_bundle("perekatd");
+    push_bundle("node.json");
+    for &name in copied_names {
+        push_bundle(name);
+    }
+    let unit = Path::new("/etc/systemd/system/perekat.service");
+    protected.push(unit.to_path_buf());
+    if let Ok(resolved) = crate::config::resolve_future_path(unit) {
+        if resolved != unit {
+            protected.push(resolved);
+        }
+    }
+    for (idx, output) in outputs.iter().enumerate() {
+        let mut peers = protected.clone();
+        for (other_idx, other) in outputs.iter().enumerate() {
+            if other_idx == idx {
+                continue;
+            }
+            for base in [staging, live] {
+                let p = base.join(other);
+                if let Ok(resolved) = crate::config::resolve_future_path(&p) {
+                    if resolved != p {
+                        peers.push(resolved);
+                    }
+                }
+                peers.push(p);
+            }
+        }
+        for base in [staging, live] {
+            let target = base.join(output);
+            if let Err(e) = crate::config::check_stats_target(&target, &peers) {
+                // A temporarily missing or inaccessible stats mount remains
+                // the writer's responsibility, just as in Config::load.
+                if e.kind() == io::ErrorKind::InvalidInput {
+                    return Err(e);
+                }
             }
         }
     }
     Ok(())
+}
+
+#[cfg(all(target_os = "linux", test))]
+fn check_install_stats(stats: &Path, staging: &Path, live: &Path) -> io::Result<()> {
+    check_install_outputs(&[stats], &[], staging, live)
 }
 
 #[cfg(target_os = "linux")]
@@ -450,13 +501,14 @@ WantedBy=multi-user.target
     let result = (|| -> Result<()> {
         let input = zeroize::Zeroizing::new(fs::read(&path)?);
         let mut json: Value = serde_json::from_slice(&input)?;
-        for name in ["stats_file", "dashboard_history_file"] {
-            if let Some(stats) = json.get(name).and_then(Value::as_str) {
-                check_install_stats(Path::new(stats), &tmp, &live)?;
-            }
-        }
         let mut copied = BTreeMap::new();
         copy_assets(&mut json, path.parent().unwrap(), &tmp, &mut copied)?;
+        let outputs: Vec<&Path> = ["stats_file", "dashboard_history_file"]
+            .into_iter()
+            .filter_map(|name| json.get(name).and_then(Value::as_str).map(Path::new))
+            .collect();
+        let copied_names: Vec<&str> = copied.values().map(String::as_str).collect();
+        check_install_outputs(&outputs, &copied_names, &tmp, &live)?;
         if cfg.identity.is_some() && copied.is_empty() {
             write_new(&tmp.join("node.json"), &input)?;
         } else {
@@ -560,6 +612,60 @@ mod tests {
         let other = root.join("perekatd");
         write_new(&other, b"{}").unwrap();
         check_install_stats(&other, &tmp, &live).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn first_install_rejects_output_conflicts_with_config_assets_and_sibling_outputs() {
+        let mut nonce = [0; 8];
+        getrandom::getrandom(&mut nonce).unwrap();
+        let root = std::env::temp_dir().join(format!("perekat-install-full-{}", hex::encode(nonce)));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let tmp = root.join(".install");
+        let live = root.join("installed");
+        fs::create_dir(&tmp).unwrap();
+
+        let assets = ["0-private.key", "1-ca.pem"];
+        for target in [
+            Path::new("node.json"),
+            Path::new("../installed/node.json"),
+            Path::new("../installed/./sub/../node.json"),
+            Path::new("0-private.key"),
+            Path::new("../installed/0-private.key"),
+            Path::new("../installed/1-ca.pem"),
+            &live.join("node.json"),
+            &live.join("1-ca.pem"),
+        ] {
+            let err = check_install_outputs(&[target], &assets, &tmp, &live).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::InvalidInput,
+                "expected InvalidInput for {}",
+                target.display()
+            );
+        }
+        // Output-vs-output collision across staging relative path and live absolute path.
+        let panel_live = live.join("panel.json");
+        let err = check_install_outputs(
+            &[Path::new("../installed/panel.json"), &panel_live],
+            &assets,
+            &tmp,
+            &live,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(!live.exists());
+
+        // Distinct non-conflicting outputs pass cleanly.
+        check_install_outputs(
+            &[Path::new("client-status.json"), &panel_live],
+            &assets,
+            &tmp,
+            &live,
+        )
+        .unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -20,13 +20,77 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::mpsc;
+use tokio::sync::Notify;
 
 const WINDOW_MS: u64 = 15 * 60 * 1000;
 const MAX_POINTS: usize = 1802;
+const QUEUE_LIMIT: usize = 2;
+
+struct QueueState {
+    items: VecDeque<(Instant, Arc<Value>)>,
+    closed: bool,
+}
+
+/// Bounded drop-oldest publication queue: retains the two latest snapshots when
+/// the dashboard worker is busy so final/recent states are never displaced.
+struct Queue {
+    state: Mutex<QueueState>,
+    notify: Notify,
+}
+
+impl Queue {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(QueueState {
+                items: VecDeque::with_capacity(QUEUE_LIMIT),
+                closed: false,
+            }),
+            notify: Notify::new(),
+        })
+    }
+
+    fn push(&self, now: Instant, value: Arc<Value>) {
+        let mut guard = self.state.lock().unwrap();
+        if guard.closed {
+            return;
+        }
+        let evicted = if guard.items.len() == QUEUE_LIMIT {
+            guard.items.pop_front()
+        } else {
+            None
+        };
+        guard.items.push_back((now, value));
+        drop(guard);
+        self.notify.notify_one();
+        drop(evicted);
+    }
+
+    fn close(&self) {
+        self.state.lock().unwrap().closed = true;
+        self.notify.notify_one();
+    }
+
+    async fn recv(&self) -> Option<(Instant, Arc<Value>)> {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut guard = self.state.lock().unwrap();
+                if let Some(item) = guard.items.pop_front() {
+                    return Some(item);
+                }
+                if guard.closed {
+                    return None;
+                }
+            }
+            notified.await;
+        }
+    }
+}
 
 pub struct Dashboard {
-    tx: Option<mpsc::Sender<(Instant, Arc<Value>)>>,
+    queue: Arc<Queue>,
     worker: Option<thread::JoinHandle<()>>,
     ready: Arc<AtomicBool>,
 }
@@ -127,7 +191,8 @@ impl Dashboard {
             }
             (file, cfg.history_inputs(), hash.finish(), cfg.paths.len())
         });
-        let (tx, mut rx) = mpsc::channel::<(Instant, Arc<Value>)>(2);
+        let queue = Queue::new();
+        let rx = queue.clone();
         let ready = Arc::new(AtomicBool::new(false));
         let bound = ready.clone();
         let worker = thread::Builder::new()
@@ -168,7 +233,7 @@ impl Dashboard {
                 });
             })?;
         Ok(Self {
-            tx: Some(tx),
+            queue,
             worker: Some(worker),
             ready,
         })
@@ -179,15 +244,13 @@ impl Dashboard {
     }
 
     pub fn publish(&self, now: Instant, value: Arc<Value>) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.try_send((now, value));
-        }
+        self.queue.push(now, value);
     }
 }
 
 impl Drop for Dashboard {
     fn drop(&mut self) {
-        self.tx.take();
+        self.queue.close();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -686,7 +749,9 @@ impl History {
             latest: &'a Option<Snapshot>,
             history: Vec<&'a Point>,
         }
-        let start = since.map_or(0, |t| self.points.partition_point(|p| p.t <= t));
+        // Include points at `t == since` so updates merged within the same
+        // millisecond after an earlier poll are re-delivered to the client.
+        let start = since.map_or(0, |t| self.points.partition_point(|p| p.t < t));
         let elapsed = self.started.elapsed().as_millis() as u64;
         let reply = Reply {
             devices: &self.devices,
@@ -739,8 +804,12 @@ mod tests {
             all["history"][0]["paths"][0],
             json!([60, 30, null, null, true])
         );
-        assert_eq!(reply(&h, Some(500))["history"], json!([all["history"][2]]));
-        assert_eq!(reply(&h, Some(1000))["history"], json!([]));
+        assert_eq!(
+            reply(&h, Some(500))["history"],
+            json!([all["history"][1], all["history"][2]])
+        );
+        assert_eq!(reply(&h, Some(1000))["history"], json!([all["history"][2]]));
+        assert_eq!(reply(&h, Some(1001))["history"], json!([]));
         h.push(h.started + Duration::from_millis(WINDOW_MS + 501), sample());
         assert_eq!(h.points.front().unwrap().t, 1000);
     }
@@ -789,8 +858,9 @@ mod tests {
         assert_eq!(all["latest"]["reachability"]["state"], "starting");
         assert!(!all.to_string().contains("private"));
         let next: Value = serde_json::from_slice(&h.reply(Some(4000))).unwrap();
-        assert_eq!(next["history"].as_array().unwrap().len(), 2);
-        assert!(next["history"][0].get("probe_gap_ms").is_none());
+        assert_eq!(next["history"].as_array().unwrap().len(), 3);
+        assert_eq!(next["history"][0]["probe_gap_ms"], 611);
+        assert!(next["history"][1].get("probe_gap_ms").is_none());
     }
 
     #[test]
@@ -812,9 +882,9 @@ mod tests {
             h.push(h.started + Duration::from_millis(t), s);
         }
         let reply: Value = serde_json::from_slice(&h.reply(Some(0))).unwrap();
-        assert_eq!(reply["history"][0]["split"], json!([[500, 50]]));
-        assert_eq!(reply["history"][0]["window_resumes"], 3);
-        assert!(reply["history"][1].get("window_resumes").is_none());
+        assert_eq!(reply["history"][1]["split"], json!([[500, 50]]));
+        assert_eq!(reply["history"][1]["window_resumes"], 3);
+        assert!(reply["history"][2].get("window_resumes").is_none());
         assert_eq!(reply["latest"]["split_tcp"]["window_probes"], 9);
         assert!(!reply.to_string().contains("private"));
     }
@@ -894,8 +964,9 @@ mod tests {
         assert_eq!(points[2]["buffer_pressure_events"], 3);
         assert_eq!(points[5]["buffer_pressure_events"], 1);
         let next: Value = serde_json::from_slice(&h.reply(Some(1000))).unwrap();
-        assert_eq!(next["history"].as_array().unwrap().len(), 3);
-        assert_eq!(next["history"][2]["buffer_pressure_events"], 1);
+        assert_eq!(next["history"].as_array().unwrap().len(), 4);
+        assert_eq!(next["history"][0]["buffer_pressure_events"], 3);
+        assert_eq!(next["history"][3]["buffer_pressure_events"], 1);
     }
 
     #[test]
@@ -939,5 +1010,60 @@ mod tests {
         assert_eq!(points[5]["socket_events"][0]["reconnect"], true);
         assert_eq!(points[5]["socket_events"][0]["stalls"], 0);
         assert!(points[5]["socket_events"][0]["recovery_ms"].is_null());
+    }
+
+    #[tokio::test]
+    async fn dashboard_queue_keeps_two_latest_publications_on_overflow() {
+        let queue = Queue::new();
+        let now = Instant::now();
+        for n in [1u64, 2, 3] {
+            queue.push(now, Arc::new(json!(n)));
+        }
+        queue.close();
+        let mut drained = Vec::new();
+        while let Some((_, v)) = queue.recv().await {
+            drained.push(v.as_u64().unwrap());
+        }
+        assert_eq!(drained, vec![2, 3]);
+    }
+
+    #[test]
+    fn same_millisecond_update_is_redelivered_on_inclusive_since_poll() {
+        let mut h = History::new("pk0".into());
+        let make = |udp: u64| {
+            let mut s = sample();
+            s.dns = Some(
+                serde_json::from_value(json!({
+                    "primary": {"queries": 10},
+                    "udp_overflow": udp,
+                    "tcp_overflow": 0
+                }))
+                .unwrap(),
+            );
+            s
+        };
+        // First snapshot at t=0, poll, then same-ms update at t=0.
+        h.push(h.started, make(0));
+        let first: Value = serde_json::from_slice(&h.reply(None)).unwrap();
+        assert_eq!(first["history"].as_array().unwrap().len(), 1);
+        assert!(first["history"][0].get("dns_udp_overflow").is_none());
+
+        h.push(h.started, make(4));
+        let reread_zero: Value = serde_json::from_slice(&h.reply(Some(0))).unwrap();
+        assert_eq!(reread_zero["history"].as_array().unwrap().len(), 1);
+        assert_eq!(reread_zero["history"][0]["t"], 0);
+        assert_eq!(reread_zero["history"][0]["dns_udp_overflow"], 4);
+
+        // First snapshot at t=500, poll, then same-ms update adding 4 more UDP overflows.
+        h.push(h.started + Duration::from_millis(500), make(4));
+        let mid: Value = serde_json::from_slice(&h.reply(Some(0))).unwrap();
+        assert_eq!(mid["history"].as_array().unwrap().len(), 2);
+        assert!(mid["history"][1].get("dns_udp_overflow").is_none());
+
+        h.push(h.started + Duration::from_millis(500), make(8));
+        let reread_500: Value = serde_json::from_slice(&h.reply(Some(500))).unwrap();
+        assert_eq!(reread_500["history"].as_array().unwrap().len(), 1);
+        assert_eq!(reread_500["history"][0]["t"], 500);
+        assert_eq!(reread_500["history"][0]["dns_udp_overflow"], 4);
     }
 }

@@ -605,18 +605,54 @@ impl Routed {
         }
     }
 
-    /// Decode the answer once, but install routing hints for each client.
-    fn delivery_check<'a>(&'a self, root: &'a State, reply: &[u8]) -> impl Fn(IpAddr) -> bool + 'a {
-        let observation = root
-            .policy
-            .as_ref()
-            .zip(self.hostname.as_deref())
-            .map(|(policy, name)| (policy, name, wire::reachable_a(reply)));
-        move |addr| match &observation {
-            None => true,
-            Some((_, _, Err(_))) => false,
-            Some((policy, name, Ok(records))) => {
-                records.is_empty() || policy.observe(addr, name, records).is_ok()
+    /// Decode the answer once, and deduplicate per-client policy checks across
+    /// one shared response while keeping distinct clients isolated.
+    fn delivery_check<'a>(&'a self, root: &'a State, reply: &[u8]) -> DeliveryCheck<'a> {
+        let obs = match root.policy.as_deref().zip(self.hostname.as_deref()) {
+            None => Observation::AllowAll,
+            Some((policy, name)) => match wire::reachable_a(reply) {
+                Err(_) => Observation::DenyAll,
+                Ok(records) if records.is_empty() => Observation::AllowAll,
+                Ok(records) => Observation::Policy {
+                    policy,
+                    name,
+                    records,
+                    decisions: HashMap::new(),
+                },
+            },
+        };
+        DeliveryCheck(obs)
+    }
+}
+
+enum Observation<'a> {
+    AllowAll,
+    DenyAll,
+    Policy {
+        policy: &'a dyn DnsPolicy,
+        name: &'a str,
+        records: Vec<(Ipv4Addr, u32)>,
+        decisions: HashMap<IpAddr, bool>,
+    },
+}
+
+struct DeliveryCheck<'a>(Observation<'a>);
+
+impl DeliveryCheck<'_> {
+    fn allow(&mut self, addr: IpAddr) -> bool {
+        match &mut self.0 {
+            Observation::AllowAll => true,
+            Observation::DenyAll => false,
+            Observation::Policy {
+                policy,
+                name,
+                records,
+                decisions,
+            } => {
+                let key = addr.to_canonical();
+                *decisions
+                    .entry(key)
+                    .or_insert_with(|| policy.observe(addr, name, records).is_ok())
             }
         }
     }
@@ -627,11 +663,16 @@ fn resolve(req: Vec<u8>, tcp: bool, s: &State, end: Instant, addr: IpAddr) -> Ve
         Ok(r) => r,
         Err(reply) => return reply,
     };
-    let reply = resolve_parsed(req, tcp, routed.state(s), end, &routed.query);
-    if !routed.delivery_check(s, &reply)(addr) {
-        return wire::local_reply(&reply, Some(&routed.query), 2, false);
+    let state = routed.state(s);
+    let answer = resolve_parsed(req, tcp, state, end, &routed.query);
+    let mut check = routed.delivery_check(s, &answer.bytes);
+    if !check.allow(addr) {
+        return wire::local_reply(&answer.bytes, Some(&routed.query), 2, false);
     }
-    reply
+    if answer.stale && !s.stop.load(Ordering::Acquire) {
+        state.counters.stale_replies.fetch_add(1, Ordering::Relaxed);
+    }
+    answer.bytes
 }
 
 fn resolve_parsed(
@@ -640,9 +681,9 @@ fn resolve_parsed(
     s: &State,
     end: Instant,
     parsed: &wire::Query,
-) -> Vec<u8> {
+) -> Answer {
     s.counters.queries.fetch_add(1, Ordering::Relaxed);
-    exchange(&mut req, tcp, s, end, parsed).bytes
+    exchange(&mut req, tcp, s, end, parsed)
 }
 
 struct Answer {
@@ -730,7 +771,6 @@ fn exchange(req: &mut [u8], tcp: bool, s: &State, end: Instant, parsed: &wire::Q
                 if !tcp && stale.len() > parsed.udp_limit {
                     wire::local_reply(req, Some(parsed), wire::rcode(&stale), true)
                 } else {
-                    s.counters.stale_replies.fetch_add(1, Ordering::Relaxed);
                     return Answer {
                         bytes: stale,
                         stale: true,
@@ -746,6 +786,7 @@ fn exchange(req: &mut [u8], tcp: bool, s: &State, end: Instant, parsed: &wire::Q
 
 enum Client {
     Batch(Box<udp::Batch>),
+    Private(Box<udp::Private>),
     Udp(Vec<u8>, SocketAddr, Arc<UdpSocket>),
     Tcp(TcpStream, SocketAddr),
 }
@@ -754,11 +795,12 @@ struct Job {
     client: Client,
     accepted: Instant,
 }
-fn handle(job: Job, s: &State) {
+fn handle(job: Job, s: &Arc<State>) {
     let timeout = s.timeout();
     let end = job.accepted + timeout;
     match job.client {
         Client::Batch(batch) => batch.handle(s, end),
+        Client::Private(private) => private.handle(s),
         Client::Udp(b, addr, sock) => {
             let response = resolve(b, false, s, end, addr.ip());
             if !s.stop.load(Ordering::Acquire) {
@@ -788,11 +830,21 @@ fn handle(job: Job, s: &State) {
 }
 
 fn enqueue(s: &Arc<State>, tx: &SyncSender<Job>, client: Client, accepted: Instant) -> bool {
-    // Only the dispatcher submits jobs. Workers only decrement this count.
-    if s.jobs.load(Ordering::Acquire) >= s.config.max_in_flight {
-        return false;
+    let mut current = s.jobs.load(Ordering::Acquire);
+    loop {
+        if current >= s.config.max_in_flight {
+            return false;
+        }
+        match s.jobs.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => break,
+            Err(actual) => current = actual,
+        }
     }
-    s.jobs.fetch_add(1, Ordering::AcqRel);
     if tx
         .try_send(Job {
             generation: s.clone(),
@@ -1123,7 +1175,7 @@ impl Ipv4Resolver {
         let parsed = wire::query(&req, self.0.config.max_udp_payload)
             .map_err(|_| invalid("invalid name query"))?;
         let deadline = Instant::now() + self.0.timeout();
-        let reply = resolve_parsed(req, false, &self.0, deadline, &parsed);
+        let reply = resolve_parsed(req, false, &self.0, deadline, &parsed).bytes;
         // Large recursive answers can exceed the client's UDP limit even after
         // a successful upstream TCP retry. Explicitly request the full frame.
         let reply = if reply[2] & 2 != 0 {
@@ -1134,6 +1186,7 @@ impl Ipv4Resolver {
                 Instant::now() + self.0.timeout(),
                 &parsed,
             )
+            .bytes
         } else {
             reply
         };

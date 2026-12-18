@@ -1,9 +1,9 @@
 //! One bounded worker job per in-flight UDP question and resolver view.
 //! Waiting clients hold only an address, transaction ID and deadline.
-use super::{enqueue, exchange, wire, Client, Job, Routed, State};
+use super::{enqueue, exchange, wire, Answer, Client, DeliveryCheck, Job, Routed, State};
 use std::{
     collections::HashMap,
-    net::{IpAddr, SocketAddr, UdpSocket},
+    net::{SocketAddr, UdpSocket},
     sync::{atomic::Ordering, mpsc::SyncSender, Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -26,9 +26,18 @@ impl Pending {
 }
 
 pub(super) struct Batch {
-    routed: Routed,
+    routed: Arc<Routed>,
     request: Vec<u8>,
     first: SocketAddr,
+    socket: Arc<UdpSocket>,
+    tx: Option<SyncSender<Job>>,
+}
+
+pub(super) struct Private {
+    routed: Arc<Routed>,
+    request: Vec<u8>,
+    addr: SocketAddr,
+    end: Instant,
     socket: Arc<UdpSocket>,
 }
 
@@ -71,10 +80,11 @@ pub(super) fn admit(
     let shared = routed.query.cacheable && state.config.cache_ttl_secs != 0;
     let submit = || {
         let job = Batch {
-            routed,
+            routed: Arc::new(routed),
             request: request.to_vec(),
             first: addr,
             socket: socket.clone(),
+            tx: shared.then(|| tx.clone()),
         };
         enqueue(root, tx, Client::Batch(Box::new(job)), accepted)
     };
@@ -120,7 +130,8 @@ pub(super) fn admit(
 }
 
 impl Batch {
-    pub fn handle(mut self, root: &State, end: Instant) {
+    pub fn handle(mut self, root: &Arc<State>, end: Instant) {
+        let tx = self.tx.take();
         let state = self.routed.state(root);
         let query = &self.routed.query;
         state.counters.queries.fetch_add(1, Ordering::Relaxed);
@@ -137,52 +148,151 @@ impl Batch {
         // after an upstream timeout still gets a short delivery allowance,
         // like the bounded write of a TCP failure response.
         let grace = Instant::now() + state.timeout().min(Duration::from_millis(200));
-        let check = self.routed.delivery_check(root, &answer.bytes);
-        self.send(root, self.first, &answer.bytes, &check);
+        let mut check = self.routed.delivery_check(root, &answer.bytes);
+        send_reply(
+            root,
+            state,
+            &self.socket,
+            query,
+            self.first,
+            &answer.bytes,
+            answer.stale,
+            &mut check,
+        );
+        if share {
+            drop(tx);
+            for client in clients.into_iter().skip(1) {
+                if root.stop.load(Ordering::Acquire) {
+                    break;
+                }
+                if Instant::now() >= client.end.max(grace) {
+                    self.request[..2].copy_from_slice(&client.id);
+                    let failure = wire::local_reply(&self.request, Some(query), 2, false);
+                    let _ = self.socket.send_to(&failure, client.addr);
+                } else {
+                    answer.bytes[..2].copy_from_slice(&client.id);
+                    send_reply(
+                        root,
+                        state,
+                        &self.socket,
+                        query,
+                        client.addr,
+                        &answer.bytes,
+                        answer.stale,
+                        &mut check,
+                    );
+                }
+            }
+            return;
+        }
+        // An upstream may add client-specific metadata even when the query had
+        // no EDNS options. Never copy it to a waiter; fan out private retries
+        // across idle worker slots within max_in_flight, falling back locally
+        // only when all slots are busy.
+        let mut local = Vec::new();
         for client in clients.into_iter().skip(1) {
             if root.stop.load(Ordering::Acquire) {
                 break;
             }
-            if Instant::now() >= client.end.max(grace) {
+            if Instant::now() >= client.end {
                 self.request[..2].copy_from_slice(&client.id);
                 let failure = wire::local_reply(&self.request, Some(query), 2, false);
                 let _ = self.socket.send_to(&failure, client.addr);
-            } else if share {
-                answer.bytes[..2].copy_from_slice(&client.id);
-                if answer.stale {
-                    state.counters.stale_replies.fetch_add(1, Ordering::Relaxed);
-                }
-                self.send(root, client.addr, &answer.bytes, &check);
-            } else {
-                // An upstream may add client-specific metadata even when
-                // the query had no EDNS options. Never copy it to a waiter.
-                self.request[..2].copy_from_slice(&client.id);
-                let private = if Instant::now() < client.end {
-                    exchange(&mut self.request, false, state, client.end, query).bytes
-                } else {
-                    wire::local_reply(&self.request, Some(query), 2, false)
-                };
-                let check = self.routed.delivery_check(root, &private);
-                self.send(root, client.addr, &private, &check);
+                continue;
             }
+            if let Some(sender) = &tx {
+                let mut req = self.request.clone();
+                req[..2].copy_from_slice(&client.id);
+                let private = Private {
+                    routed: self.routed.clone(),
+                    request: req,
+                    addr: client.addr,
+                    end: client.end,
+                    socket: self.socket.clone(),
+                };
+                if enqueue(
+                    root,
+                    sender,
+                    Client::Private(Box::new(private)),
+                    Instant::now(),
+                ) {
+                    continue;
+                }
+            }
+            local.push(client);
+        }
+        drop(tx);
+        for client in local {
+            if root.stop.load(Ordering::Acquire) {
+                break;
+            }
+            self.request[..2].copy_from_slice(&client.id);
+            let private = Private {
+                routed: self.routed.clone(),
+                request: self.request.clone(),
+                addr: client.addr,
+                end: client.end,
+                socket: self.socket.clone(),
+            };
+            private.handle(root);
         }
     }
+}
 
-    fn send(&self, root: &State, addr: SocketAddr, packet: &[u8], check: &impl Fn(IpAddr) -> bool) {
+impl Private {
+    pub fn handle(mut self, root: &State) {
         if root.stop.load(Ordering::Acquire) {
             return;
         }
-        // Every LAN client needs its own routing decision installed before
-        // delivery. A failure for one recipient must not affect its peers.
-        let failure;
-        let reply = if check(addr.ip()) {
-            packet
+        let state = self.routed.state(root);
+        let query = &self.routed.query;
+        let answer = if Instant::now() < self.end {
+            exchange(&mut self.request, false, state, self.end, query)
         } else {
-            failure = wire::local_reply(packet, Some(&self.routed.query), 2, false);
-            &failure
+            Answer::new(wire::local_reply(&self.request, Some(query), 2, false))
         };
-        if !root.stop.load(Ordering::Acquire) {
-            let _ = self.socket.send_to(reply, addr);
+        let mut check = self.routed.delivery_check(root, &answer.bytes);
+        send_reply(
+            root,
+            state,
+            &self.socket,
+            query,
+            self.addr,
+            &answer.bytes,
+            answer.stale,
+            &mut check,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_reply(
+    root: &State,
+    state: &State,
+    socket: &UdpSocket,
+    query: &wire::Query,
+    addr: SocketAddr,
+    packet: &[u8],
+    stale: bool,
+    check: &mut DeliveryCheck<'_>,
+) {
+    if root.stop.load(Ordering::Acquire) {
+        return;
+    }
+    // Every LAN client needs its own routing decision installed before
+    // delivery. A failure for one recipient must not affect its peers.
+    let failure;
+    let approved = check.allow(addr.ip());
+    let reply = if approved {
+        packet
+    } else {
+        failure = wire::local_reply(packet, Some(query), 2, false);
+        &failure
+    };
+    if !root.stop.load(Ordering::Acquire) {
+        if approved && stale {
+            state.counters.stale_replies.fetch_add(1, Ordering::Relaxed);
         }
+        let _ = socket.send_to(reply, addr);
     }
 }

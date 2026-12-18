@@ -7,7 +7,10 @@ use std::{
     io::{self, Write},
     os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::{mpsc, Arc, Condvar, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Arc, Condvar, Mutex,
+    },
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -32,6 +35,7 @@ pub(crate) struct Export {
 }
 
 struct Snapshot {
+    seq: u64,
     value: Arc<Value>,
     captured: SystemTime,
     at: Instant,
@@ -41,6 +45,7 @@ struct Snapshot {
 #[derive(Default)]
 struct Mailbox {
     pending: Option<Snapshot>,
+    next_seq: u64,
     closing: bool,
     failures: u64,
     failed: bool,
@@ -51,6 +56,7 @@ type Shared = Arc<(Mutex<Mailbox>, Condvar)>;
 
 pub(crate) struct StatsWriter {
     shared: Shared,
+    finished_seq: Arc<AtomicU64>,
     started: Instant,
     finished: mpsc::Receiver<()>,
 }
@@ -61,10 +67,19 @@ impl StatsWriter {
     }
 
     fn spawn(
+        write: impl FnMut(&Snapshot) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::spawn_with_retry(RETRY, write)
+    }
+
+    fn spawn_with_retry(
+        retry: Duration,
         mut write: impl FnMut(&Snapshot) -> io::Result<()> + Send + 'static,
     ) -> io::Result<Self> {
         let shared = Shared::default();
         let mailbox = shared.clone();
+        let finished_seq = Arc::new(AtomicU64::new(0));
+        let worker_seq = finished_seq.clone();
         let (done, finished) = mpsc::channel();
         thread::Builder::new()
             .name("perekat-stats".into())
@@ -72,32 +87,55 @@ impl StatsWriter {
                 let (lock, ready) = &*mailbox;
                 let mut retry_at = Instant::now();
                 loop {
-                    // Keep one latest snapshot. Never hold the lock over a write,
-                    // serialization, logging or retry backoff.
+                    // Keep the latest snapshot across retry backoff without
+                    // dropping it. Never hold the lock over a write,
+                    // serialization, or logging.
                     let snapshot = {
                         let mut state = lock.lock().unwrap();
-                        while !state.closing && state.pending.is_none() {
-                            state = ready.wait(state).unwrap();
+                        loop {
+                            match state.pending.as_ref() {
+                                None if state.closing => break None,
+                                None => {
+                                    state = ready.wait(state).unwrap();
+                                }
+                                Some(s) if s.final_write => {
+                                    break state.pending.take();
+                                }
+                                Some(_) => {
+                                    let now = Instant::now();
+                                    if now >= retry_at {
+                                        break state.pending.take();
+                                    }
+                                    if state.closing {
+                                        break None;
+                                    }
+                                    let (guard, _) = ready
+                                        .wait_timeout(state, retry_at.saturating_duration_since(now))
+                                        .unwrap();
+                                    state = guard;
+                                }
+                            }
                         }
-                        let Some(snapshot) = state.pending.take() else {
-                            break;
-                        };
-                        snapshot
                     };
-                    if !snapshot.final_write && Instant::now() < retry_at {
-                        continue;
-                    }
+                    let Some(snapshot) = snapshot else {
+                        break;
+                    };
                     let result = write(&snapshot);
                     let mut state = lock.lock().unwrap();
                     let was_failed = state.failed;
                     state.failed = result.is_err();
+                    let seq = snapshot.seq;
                     if result.is_ok() {
                         state.last_success = Some(snapshot.at);
                     } else {
                         state.failures = state.failures.saturating_add(1);
-                        retry_at = Instant::now() + RETRY;
+                        retry_at = Instant::now() + retry;
+                        if !snapshot.final_write && !state.closing && state.pending.is_none() {
+                            state.pending = Some(snapshot);
+                        }
                     }
                     drop(state);
+                    worker_seq.fetch_max(seq, Ordering::Release);
                     match result {
                         Err(e) if !was_failed => eprintln!("stats_file write failed: {e}"),
                         Ok(()) if was_failed => eprintln!("stats_file writes restored"),
@@ -108,9 +146,14 @@ impl StatsWriter {
             })?;
         Ok(Self {
             shared,
+            finished_seq,
             started: Instant::now(),
             finished,
         })
+    }
+
+    pub fn is_settled(&self, seq: u64) -> bool {
+        self.finished_seq.load(Ordering::Acquire) >= seq
     }
 
     pub fn status(&self, now: Instant) -> Export {
@@ -133,17 +176,23 @@ impl StatsWriter {
         }
     }
 
-    pub fn publish(&self, value: Arc<Value>, running: bool) {
+    pub fn publish(&self, value: Arc<Value>, running: bool) -> u64 {
         let (lock, ready) = &*self.shared;
+        let mut state = lock.lock().unwrap();
+        state.next_seq = state.next_seq.saturating_add(1);
+        let seq = state.next_seq;
         let snapshot = Snapshot {
+            seq,
             value,
             captured: SystemTime::now(),
             at: Instant::now(),
             final_write: !running,
         };
-        let old = lock.lock().unwrap().pending.replace(snapshot);
+        let old = state.pending.replace(snapshot);
+        drop(state);
         ready.notify_one();
         drop(old);
+        seq
     }
 }
 
@@ -255,6 +304,50 @@ mod tests {
     }
 
     #[test]
+    fn failed_write_retains_latest_snapshot_and_retries_after_backoff() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let fail = Arc::new(AtomicBool::new(true));
+        let fail_c = fail.clone();
+        let (tx, rx) = mpsc::channel();
+        let writer = StatsWriter::spawn_with_retry(Duration::from_millis(40), move |s| {
+            let item = s.value.as_u64().unwrap();
+            let should_fail = fail_c.load(Ordering::Acquire);
+            tx.send((item, should_fail)).unwrap();
+            if should_fail {
+                return Err(io::Error::other("disk unavailable"));
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let seq1 = writer.publish(Arc::new(json!(1)), true);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), (1, true));
+        let until = Instant::now() + Duration::from_secs(1);
+        while !writer.is_settled(seq1) {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(writer.status(Instant::now()).state, State::Failed);
+
+        // Publish fresher snapshots during the retry backoff window, then restore disk.
+        writer.publish(Arc::new(json!(2)), true);
+        let seq3 = writer.publish(Arc::new(json!(3)), true);
+        fail.store(false, Ordering::Release);
+
+        // Without any further publish, the latest snapshot (3) must be written once backoff expires.
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), (3, false));
+        let until = Instant::now() + Duration::from_secs(1);
+        while !writer.is_settled(seq3) {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(2));
+        }
+        let st = writer.status(Instant::now());
+        assert_eq!(st.state, State::Ok);
+        assert_eq!(st.failures, 1);
+    }
+
+    #[test]
     fn private_snapshot_keeps_capture_time_and_never_replaces_inputs() {
         let mut nonce = [0; 12];
         getrandom::getrandom(&mut nonce).unwrap();
@@ -264,6 +357,7 @@ mod tests {
         let input = dir.join("routes");
         let captured = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let sample = Snapshot {
+            seq: 1,
             value: Arc::new(json!({"running": true})),
             at: Instant::now(),
             captured,

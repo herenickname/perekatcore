@@ -115,15 +115,14 @@ impl Adaptive {
                     && ((healthy & (1 << i) != 0 && now.duration_since(*at) < QUIET)
                         || self.cleared[*i].load(Acquire) == *epoch)
             });
-            let mut select = || {
+            if probe {
                 slots
                     .nth(h as usize % available.count_ones() as usize)
                     .unwrap()
-            };
-            if probe {
-                select()
             } else {
-                let i = old.map(|p| p.0).unwrap_or_else(select);
+                let i = old.map(|p| p.0).unwrap_or_else(|| {
+                    super::select_flow_slot(available, rings.len(), h).unwrap()
+                });
                 *pin = Some((i, now, self.cleared[i].load(Acquire)));
                 i
             }

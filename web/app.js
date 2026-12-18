@@ -784,11 +784,16 @@ async function poll() {
   };
   try {
     let reply = await get(last() ? '?since=' + last().t : '');
-    if (data && reply.started_ms !== data.started_ms) reply = await get('');
+    const restarted = !!data && reply.started_ms !== data.started_ms;
+    if (restarted) reply = await get('');
     if (paused) return;
-    if (reply.latest && (last() || reply.history.length)) {
+    if (reply.latest && ((!restarted && last()) || reply.history.length)) {
       if (data?.started_ms !== reply.started_ms) samples = [];
-      samples.push(...reply.history);
+      for (const point of reply.history) {
+        const prev = last();
+        if (prev && point.t === prev.t) samples[samples.length - 1] = point;
+        else if (!prev || point.t > prev.t) samples.push(point);
+      }
       if (samples.length) {
         const oldest = last().t - 900000;
         samples = samples.filter(point => point.t >= oldest);

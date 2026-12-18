@@ -107,14 +107,92 @@ impl Pool {
 
     pub fn rx_credit(&self, st: &StreamEntry, window: usize) -> usize {
         let span = st.rx_buffered_bytes;
-        let available = if st.state == StreamState::AwaitingOrigin {
-            window.min(st.init_rwnd as usize)
-        } else {
-            window
-        };
+        let available = st.rx_window_cap(window);
         available
             .saturating_sub(span)
             .min(self.credit(self.rx, span))
+    }
+
+    /// Compute the fair-share receive buffer water level across currently
+    /// active RX streams `(buffered_span, stream_window_cap)` so their
+    /// combined advertised windows do not overcommit the shared pool.
+    pub fn rx_water_level(&self, active: &[(usize, usize)]) -> usize {
+        let used = self.used();
+        let free = self
+            .common
+            .saturating_sub(used)
+            .min(self.directional_limit.saturating_sub(self.rx))
+            .min(self.limit.saturating_sub(used));
+        if active.is_empty() {
+            return free;
+        }
+        if self.under_pressure && self.common.saturating_sub(used) < FIRST_RECORD {
+            return 0;
+        }
+        let mut unfrozen: Vec<(usize, usize)> = active
+            .iter()
+            .copied()
+            .filter(|&(span, cap)| span < cap)
+            .collect();
+        if unfrozen.is_empty() {
+            return 0;
+        }
+        let mut rem = free;
+        loop {
+            if unfrozen.len() == 1 {
+                return unfrozen[0].0.saturating_add(rem).min(unfrozen[0].1);
+            }
+            unfrozen.sort_unstable_by_key(|&(span, _)| span);
+            let mut level = unfrozen[0].0;
+            let mut left = rem;
+            let mut count = 1usize;
+            for &(span, _) in &unfrozen[1..] {
+                let gap = span.saturating_sub(level);
+                let needed = gap.saturating_mul(count);
+                if left >= needed {
+                    left -= needed;
+                    level = span;
+                    count += 1;
+                } else {
+                    level = level.saturating_add(left / count);
+                    left = 0;
+                    break;
+                }
+            }
+            if left > 0 {
+                level = level.saturating_add(left / count);
+            }
+            let mut shrunk = false;
+            unfrozen.retain(|&(span, cap)| {
+                if cap <= level {
+                    rem = rem.saturating_sub(cap - span);
+                    shrunk = true;
+                    false
+                } else {
+                    true
+                }
+            });
+            if !shrunk || unfrozen.is_empty() {
+                return level;
+            }
+        }
+    }
+
+    pub fn rx_credit_with_level(
+        &self,
+        st: &StreamEntry,
+        window: usize,
+        water_level: Option<usize>,
+    ) -> usize {
+        let raw = self.rx_credit(st, window);
+        let Some(level) = water_level else {
+            return raw;
+        };
+        let span = st.rx_buffered_bytes;
+        let share = level
+            .saturating_sub(span)
+            .max(FIRST_RECORD.saturating_sub(span));
+        raw.min(share)
     }
 
     fn record_peak(&mut self) {
@@ -162,11 +240,30 @@ impl StreamEntry {
             })
     }
 
+    pub(super) fn rx_window_cap(&self, window: usize) -> usize {
+        if self.state == StreamState::AwaitingOrigin {
+            window.min(self.init_rwnd as usize)
+        } else {
+            window
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn receive_window(&self, pool: &Pool, window: usize) -> u32 {
+        self.receive_window_with_level(pool, window, None)
+    }
+
+    pub(super) fn receive_window_with_level(
+        &self,
+        pool: &Pool,
+        window: usize,
+        water_level: Option<usize>,
+    ) -> u32 {
         // The sender subtracts outstanding bytes from rwnd. Include the
         // already reserved span so missing prefixes never consume it twice.
         let reserved = self.rx_end() - self.rx_next_offset;
-        (reserved + pool.rx_credit(self, window) as u64).min(u64::from(u32::MAX)) as u32
+        (reserved + pool.rx_credit_with_level(self, window, water_level) as u64)
+            .min(u64::from(u32::MAX)) as u32
     }
 
     /// Accept only new bytes. The reorder map holds non-overlapping intervals,

@@ -144,6 +144,40 @@ const ECMP_ROTATE_COOLDOWN: Duration = Duration::from_secs(12);
 const ECMP_DEGRADED_RETRANS_PM: u16 = 50;
 const ECMP_CLEAN_MARGIN_PM: u16 = 30;
 
+/// Consistent flow-to-slot assignment for pooled TLS rings. Keeps each hash on
+/// its primary slot `hash % total` whenever that slot is eligible, and falls
+/// back via Rendezvous (HRW) hashing among the remaining eligible slots so
+/// dropping a socket never remaps flows already assigned to healthy siblings.
+pub(crate) fn select_flow_slot(mask: usize, total: usize, hash: u64) -> Option<usize> {
+    let total = total.min(8);
+    if total == 0 {
+        return None;
+    }
+    let eligible = mask & ((1usize << total) - 1);
+    if eligible == 0 {
+        return None;
+    }
+    let primary = (hash as usize) % total;
+    if eligible & (1usize << primary) != 0 {
+        return Some(primary);
+    }
+    let mut best = None;
+    let mut best_score = 0u64;
+    for i in 0..total {
+        if eligible & (1usize << i) != 0 {
+            let mut x = hash ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            let score = x ^ (x >> 31);
+            if best.is_none() || score > best_score {
+                best = Some(i);
+                best_score = score;
+            }
+        }
+    }
+    best
+}
+
 pub(crate) struct PoolCoord {
     adaptive: Option<adaptive::Adaptive>,
     online_mask: AtomicUsize,
@@ -1062,7 +1096,12 @@ impl Carrier {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let chosen = if let Some(h) = flow_hash {
-            active[(h as usize) % n]
+            if probe {
+                active[(h as usize) % n]
+            } else {
+                select_flow_slot(sel_mask, self.tx_rings.len(), h)
+                    .ok_or(io::ErrorKind::WouldBlock)?
+            }
         } else {
             // Quality-aware least-queued selection with fair round-robin tie-break
             // (fixes active[0] starvation bias when multiple sockets are idle).
@@ -1193,5 +1232,61 @@ impl Carrier {
 impl Drop for Carrier {
     fn drop(&mut self) {
         let _ = self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod consistent_hash_tests {
+    use super::*;
+
+    #[test]
+    fn consistent_flow_slot_preserves_healthy_sockets_on_4_to_3_and_3_to_2() {
+        for drop_idx in 0..4usize {
+            let mask3 = 0b1111 & !(1usize << drop_idx);
+            let mut moved_total = 0usize;
+            let mut moved_healthy = 0usize;
+            let mut dst_counts = [0usize; 4];
+            for h in 0..10_000u64 {
+                let before = select_flow_slot(0b1111, 4, h).unwrap();
+                let after = select_flow_slot(mask3, 4, h).unwrap();
+                if before != after {
+                    moved_total += 1;
+                    if before != drop_idx {
+                        moved_healthy += 1;
+                    }
+                    dst_counts[after] += 1;
+                }
+            }
+            assert_eq!(
+                moved_healthy, 0,
+                "healthy slots must not remap when slot {drop_idx} drops"
+            );
+            assert_eq!(
+                moved_total, 2_500,
+                "only slot {drop_idx}'s hashes should remap"
+            );
+            for (slot, &count) in dst_counts.iter().enumerate() {
+                if slot == drop_idx {
+                    assert_eq!(count, 0);
+                } else {
+                    assert!(
+                        (700..=950).contains(&count),
+                        "uneven fallback distribution for slot {slot}: {count}"
+                    );
+                }
+            }
+            // Dropping a second socket must never move hashes already on the two remaining healthy sockets.
+            let drop2 = (drop_idx + 1) % 4;
+            let mask2 = mask3 & !(1usize << drop2);
+            let mut moved_remaining = 0usize;
+            for h in 0..10_000u64 {
+                let s3 = select_flow_slot(mask3, 4, h).unwrap();
+                let s2 = select_flow_slot(mask2, 4, h).unwrap();
+                if s3 != drop2 && s2 != s3 {
+                    moved_remaining += 1;
+                }
+            }
+            assert_eq!(moved_remaining, 0);
+        }
     }
 }

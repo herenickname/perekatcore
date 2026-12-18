@@ -872,9 +872,19 @@ impl Config {
             }
         }
         if let Some(addr) = self.dashboard_listen {
-            if self.role != Role::Client || !addr.ip().is_loopback() || addr.port() == 0 {
+            let lan_allowed = match (addr.ip(), &self.gateway) {
+                (
+                    std::net::IpAddr::V4(ip),
+                    Some(perekat_gateway::GatewayConfig::Client { source_cidr, .. }),
+                ) => ip.is_private() && source_cidr.contains(&ip),
+                _ => false,
+            };
+            if self.role != Role::Client
+                || (!addr.ip().is_loopback() && !lan_allowed)
+                || addr.port() == 0
+            {
                 return Err(invalid(
-                    "dashboard_listen requires a client, a loopback address and a nonzero port",
+                    "dashboard_listen requires a client, a loopback or client-gateway LAN IPv4 address, and a nonzero port",
                 ));
             }
         }
@@ -1551,6 +1561,20 @@ mod carrier_config_tests {
             c.dashboard_listen = Some(addr.parse().unwrap());
             assert!(c.validate().is_err());
         }
+        // Client gateway may also bind dashboard_listen to its own private LAN IPv4 inside source_cidr.
+        c.gateway = Some(perekat_gateway::GatewayConfig::Client {
+            lan_interface: "eth1".into(),
+            source_cidr: "192.168.1.0/24".parse().unwrap(),
+            table_id: 48060,
+            rule_priority: 18060,
+        });
+        c.dashboard_listen = Some("192.168.1.2:8787".parse().unwrap());
+        c.validate().unwrap();
+        // Outside source_cidr or wildcard remains rejected.
+        c.dashboard_listen = Some("192.168.2.2:8787".parse().unwrap());
+        assert!(c.validate().is_err());
+        c.dashboard_listen = Some("0.0.0.0:8787".parse().unwrap());
+        assert!(c.validate().is_err());
     }
 
     #[test]

@@ -167,7 +167,7 @@ async fn scrape_local_metrics_and_report() {
     let h = Arc::new(h);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(http::serve(Arc::new(|_, _| None), listener, move |q| {
+    let server = tokio::spawn(http::serve(Arc::new(|_, _| None), listener, None, move |q| {
         h.query(q)
     }));
     for path in ["/metrics", "/api/report"] {

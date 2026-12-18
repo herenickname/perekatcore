@@ -1,5 +1,11 @@
-//! Loopback-only dashboard. Each connection carries one bounded, read-only request.
-use std::{borrow::Cow, io, net::Ipv4Addr, time::Duration};
+//! Local / gateway-LAN read-only dashboard. Each connection carries one bounded, read-only request.
+use ipnet::Ipv4Net;
+use std::{
+    borrow::Cow,
+    io,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -24,14 +30,22 @@ pub(super) enum Query {
 pub(super) async fn serve(
     explain: Explain,
     listener: TcpListener,
+    allowed_lan: Option<Ipv4Net>,
     api: impl Fn(Query) -> Vec<u8> + Clone + Send + Sync + 'static,
 ) -> io::Result<()> {
-    if !listener.local_addr()?.ip().is_loopback() {
+    let local = listener.local_addr()?;
+    let bind_ok = local.ip().is_loopback()
+        || matches!((local.ip(), allowed_lan), (IpAddr::V4(ip), Some(cidr)) if ip.is_private() && cidr.contains(&ip));
+    if !bind_ok {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "dashboard requires loopback",
+            "dashboard requires loopback or configured client-gateway LAN IPv4",
         ));
     }
+    let allowed_lan_ip = match local.ip() {
+        IpAddr::V4(ip) if !ip.is_loopback() && allowed_lan.is_some() => Some(ip),
+        _ => None,
+    };
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
@@ -46,11 +60,13 @@ pub(super) async fn serve(
                     Err(e) if matches!(e.kind(), io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted) => continue,
                     Err(e) => return Err(e),
                 };
-                if peer.ip().is_loopback() {
+                let peer_ok = peer.ip().is_loopback()
+                    || matches!((peer.ip(), allowed_lan), (IpAddr::V4(ip), Some(cidr)) if cidr.contains(&ip));
+                if peer_ok {
                     let api = api.clone();
-                    let explain=explain.clone();
+                    let explain = explain.clone();
                     connections.spawn(async move {
-                        let _ = timeout(REQUEST_TIMEOUT, respond(stream, api, explain)).await;
+                        let _ = timeout(REQUEST_TIMEOUT, respond(stream, api, explain, allowed_lan_ip, local)).await;
                     });
                 }
             }
@@ -58,24 +74,35 @@ pub(super) async fn serve(
     }
 }
 
-// Allow SSH port forwarding, but never a DNS name that can be rebound to loopback.
-fn local_host(authority: &str) -> bool {
+// Allow SSH port forwarding and exact bound gateway LAN IPv4, never arbitrary DNS names.
+fn allowed_host(authority: &str, allowed_lan_ip: Option<Ipv4Addr>, local: SocketAddr) -> bool {
     if authority == "[::1]" {
         return true;
     }
-    let host = match authority.rsplit_once(':') {
+    let (host, port) = match authority.rsplit_once(':') {
         Some((host, port))
             if port.bytes().all(|b| b.is_ascii_digit())
                 && port.parse::<u16>().is_ok_and(|p| p != 0) =>
         {
-            host
+            (host, port.parse::<u16>().ok())
         }
         Some(_) => return false,
-        None => authority,
+        None => (authority, None),
     };
-    host.eq_ignore_ascii_case("localhost")
+    if host.eq_ignore_ascii_case("localhost")
         || host == "[::1]"
         || host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+    {
+        return true;
+    }
+    if let Some(lan_ip) = allowed_lan_ip {
+        if host.parse::<Ipv4Addr>().ok() == Some(lan_ip)
+            && port.is_none_or(|p| p == local.port())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 type Content = (&'static str, Cow<'static, [u8]>);
@@ -83,6 +110,8 @@ type Content = (&'static str, Cow<'static, [u8]>);
 fn route(
     explain: &Explain,
     input: &[u8],
+    allowed_lan_ip: Option<Ipv4Addr>,
+    local: SocketAddr,
     api: impl FnOnce(Query) -> Vec<u8>,
 ) -> Result<Content, &'static str> {
     let mut headers = [httparse::EMPTY_HEADER; 32];
@@ -99,7 +128,7 @@ fn route(
         .filter(|h| h.name.eq_ignore_ascii_case("host"));
     let host =
         std::str::from_utf8(hosts.next().ok_or(BAD_REQUEST)?.value).map_err(|_| BAD_REQUEST)?;
-    if hosts.next().is_some() || !local_host(host) {
+    if hosts.next().is_some() || !allowed_host(host, allowed_lan_ip, local) {
         return Err(FORBIDDEN);
     }
     for h in req.headers.iter() {
@@ -179,6 +208,8 @@ async fn respond(
     mut stream: TcpStream,
     api: impl FnOnce(Query) -> Vec<u8>,
     explain: Explain,
+    allowed_lan_ip: Option<Ipv4Addr>,
+    local: SocketAddr,
 ) -> io::Result<()> {
     let mut buf = vec![0; 8192];
     let mut used = 0;
@@ -193,7 +224,7 @@ async fn respond(
             break;
         }
     }
-    let (status, mime, body) = match route(&explain, &buf[..used], api) {
+    let (status, mime, body) = match route(&explain, &buf[..used], allowed_lan_ip, local, api) {
         Ok((mime, body)) => ("200 OK", mime, body),
         Err(status) => (status, "text/plain", Cow::Borrowed(status.as_bytes())),
     };
@@ -221,6 +252,7 @@ mod tests {
         let server = tokio::spawn(serve(
             std::sync::Arc::new(|_, s| (s == "example.org").then(|| b"{}".to_vec())),
             listener,
+            None,
             |q| match q {
                 Query::Live(since) => serde_json::to_vec(&since).unwrap(),
                 _ => vec![],
@@ -322,9 +354,20 @@ mod tests {
             assert!(route(
                 &(std::sync::Arc::new(|_, _: &str| None) as Explain),
                 request.as_bytes(),
+                None,
+                "127.0.0.1:8787".parse().unwrap(),
                 |_| panic!("unexpected API call")
             )
             .is_err());
         }
+        // Bound gateway LAN IPv4 is accepted only for exact IP:port, never DNS names or other IPs.
+        let lan_ip: Ipv4Addr = "192.168.1.2".parse().unwrap();
+        let lan_addr: SocketAddr = "192.168.1.2:8787".parse().unwrap();
+        assert!(allowed_host("192.168.1.2:8787", Some(lan_ip), lan_addr));
+        assert!(allowed_host("192.168.1.2", Some(lan_ip), lan_addr));
+        assert!(!allowed_host("192.168.1.2:9999", Some(lan_ip), lan_addr));
+        assert!(!allowed_host("192.168.1.3:8787", Some(lan_ip), lan_addr));
+        assert!(!allowed_host("gateway.local:8787", Some(lan_ip), lan_addr));
+        assert!(!allowed_host("192.168.1.2:8787", None, "127.0.0.1:8787".parse().unwrap()));
     }
 }

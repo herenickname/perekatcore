@@ -34,6 +34,7 @@ pub struct Dashboard {
 async fn listen(
     diagnostics: Option<Arc<crate::diagnostics::Diagnostics>>,
     addr: SocketAddr,
+    allowed_lan: Option<ipnet::Ipv4Net>,
     history: Arc<Mutex<History>>,
     ready: Arc<AtomicBool>,
 ) {
@@ -66,6 +67,7 @@ async fn listen(
                         })
                     },
                     listener,
+                    allowed_lan,
                     move |since| reader.lock().unwrap().query(since),
                 )
                 .await;
@@ -92,10 +94,19 @@ impl Dashboard {
         source: Option<lan::Source>,
         diagnostics: Option<Arc<crate::diagnostics::Diagnostics>>,
     ) -> io::Result<Self> {
-        if !addr.ip().is_loopback() || addr.port() == 0 {
+        let allowed_lan = match (addr.ip(), &cfg.gateway) {
+            (
+                std::net::IpAddr::V4(ip),
+                Some(perekat_gateway::GatewayConfig::Client { source_cidr, .. }),
+            ) if !addr.ip().is_loopback() && ip.is_private() && source_cidr.contains(&ip) => {
+                Some(*source_cidr)
+            }
+            _ => None,
+        };
+        if (!addr.ip().is_loopback() && allowed_lan.is_none()) || addr.port() == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "expected local dashboard address",
+                "expected local or client-gateway LAN dashboard address",
             ));
         }
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -133,7 +144,7 @@ impl Dashboard {
                 });
                 runtime.block_on(async move {
                     // History keeps advancing even while the port is occupied.
-                    let server = listen(diagnostics, addr, history.clone(), bound);
+                    let server = listen(diagnostics, addr, allowed_lan, history.clone(), bound);
                     tokio::pin!(server);
                     loop {
                         tokio::select! {

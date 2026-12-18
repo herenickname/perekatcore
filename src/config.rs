@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+mod failover;
+
 pub const MAX_RECORD_MTU: u16 = 9216;
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -55,13 +57,17 @@ pub struct Config {
     #[serde(default)]
     bundle_paths: bool,
     #[serde(skip)]
-    source_file: PathBuf,
+    pub(crate) source_file: PathBuf,
+    #[cfg(target_os = "linux")]
+    #[serde(skip)]
+    pub(crate) fixed: [u8; 32],
     pub role: Role,
     pub identity: Option<NodeIdentity>,
     #[serde(default)]
     pub private_key_file: PathBuf,
     #[serde(default)]
     pub peer_public_key: String,
+    pub failover: Option<failover::Backup>,
     pub tun: Tunnel,
     pub paths: Vec<NetworkPath>,
     #[serde(default = "default_floor")]
@@ -70,8 +76,13 @@ pub struct Config {
     pub rekey_seconds: u64,
     pub stats_file: Option<PathBuf>,
     pub dashboard_listen: Option<SocketAddr>,
+    pub dashboard_history_file: Option<PathBuf>,
+    #[serde(default)]
+    pub dashboard_lan: bool,
     #[serde(default)]
     pub enable_ip_forward: bool,
+    #[serde(default)]
+    pub gateway_repair: bool,
     pub gateway: Option<perekat_gateway::GatewayConfig>,
     pub routing: Option<crate::routing::RoutingConfig>,
     pub socks: Option<crate::routing::SocksConfig>,
@@ -159,6 +170,7 @@ fn default_outer_mtu() -> u16 {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tunnel {
+    pub ipv6: Option<perekat_gateway::Ipv6>,
     pub name: String,
     pub local: Ipv4Addr,
     pub peer: Ipv4Addr,
@@ -188,6 +200,7 @@ pub struct TlsPath {
     pub record_mtu: Option<u16>,
     #[serde(default)]
     pub connections: Option<u8>,
+    pub min_connections: Option<u8>,
     #[serde(default)]
     pub syn_hedge: bool,
     #[serde(default)]
@@ -217,6 +230,7 @@ pub struct QuicPath {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkPath {
+    pub wan_cost_ms: Option<u16>,
     pub name: String,
     #[serde(default)]
     pub gre_autopeer: bool,
@@ -263,6 +277,7 @@ impl NetworkPath {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Traffic {
+    pub qos: Option<crate::qos::Settings>,
     /// Opt in to flow affinity across freshly proven transports for bulk TCP.
     #[serde(default)]
     pub multipath_tcp: bool,
@@ -276,6 +291,8 @@ pub struct Traffic {
     /// Include current TCP endpoint tuples and path IDs in private status output.
     #[serde(default)]
     pub flow_affinity_receipts: bool,
+    #[serde(default)]
+    pub destination_mtu: bool,
     #[serde(default)]
     pub compact_mtu: Option<bool>,
     #[serde(default)]
@@ -305,6 +322,8 @@ pub struct Traffic {
     pub arq_fec: Option<bool>,
     #[serde(default)]
     pub realtime_udp_ports: Vec<u16>,
+    #[serde(default)]
+    pub realtime_tcp_ports: Vec<u16>,
     pub outer_realtime_dscp: Option<u8>,
     #[serde(default)]
     pub realtime_dscp: Vec<u8>,
@@ -333,7 +352,9 @@ impl Traffic {
             .unwrap_or_else(|| self.multipath_tcp || self.shared_path())
     }
     pub fn shared_path(&self) -> bool {
-        self.realtime_udp_ports.is_empty() && self.realtime_dscp.is_empty()
+        self.realtime_tcp_ports.is_empty()
+            && self.realtime_udp_ports.is_empty()
+            && self.realtime_dscp.is_empty()
     }
     pub fn multipath_datagram_first(&self) -> bool {
         self.multipath_mode.as_deref() != Some("balanced")
@@ -432,6 +453,9 @@ impl Config {
                 }
             }
             resolve(&mut config.private_key_file);
+            if let Some(b) = &mut config.failover {
+                resolve(&mut b.private_key_file);
+            }
             for p in &mut config.paths {
                 if let Some(k) = &mut p.gre_key_file {
                     resolve(k);
@@ -473,8 +497,27 @@ impl Config {
         if std::env::var_os("PEREKAT_MULTIPATH_TCP").as_deref() == Some(std::ffi::OsStr::new("1")) {
             config.traffic.multipath_tcp = true;
         }
+        if let Some(r) = &mut config.routing {
+            r.dual_stack = config.tun.ipv6.is_some();
+        }
         config.validate()?;
+        #[cfg(target_os = "linux")]
+        {
+            config.fixed = crate::runtime::reload::fixed(&text)?;
+        }
+        if config.failover.is_some() {
+            config.swap_profile();
+            config.validate()?;
+            config.swap_profile();
+        }
         config.source_file = path.to_owned();
+        if let Some(file) = &config.dashboard_history_file {
+            if let Err(e) = check_stats_target(file, &config.history_inputs()) {
+                if e.kind() == io::ErrorKind::InvalidInput {
+                    return Err(e);
+                }
+            }
+        }
         if let Some(stats) = &config.stats_file {
             // Reject configuration conflicts here. Transient filesystem errors
             // belong to the writer, which retries without disrupting traffic.
@@ -487,7 +530,19 @@ impl Config {
         Ok(config)
     }
 
+    pub(crate) fn history_inputs(&self) -> Vec<PathBuf> {
+        let mut inputs = self.protected_inputs();
+        inputs.extend(self.stats_file.clone());
+        inputs
+    }
+
     pub(crate) fn stats_inputs(&self) -> Vec<PathBuf> {
+        let mut inputs = self.protected_inputs();
+        inputs.extend(self.dashboard_history_file.clone());
+        inputs
+    }
+
+    fn protected_inputs(&self) -> Vec<PathBuf> {
         let mut inputs = Vec::new();
         // Keep both the configured name and its resolved destination, even
         // if a parent symlink changes while the gateway is running.
@@ -509,6 +564,9 @@ impl Config {
         protect(Path::new("/etc/systemd/system/perekat.service"));
         protect(&self.source_file);
         protect(&self.private_key_file);
+        if let Some(b) = &self.failover {
+            protect(&b.private_key_file);
+        }
         for path in &self.paths {
             if let Some(key) = &path.gre_key_file {
                 protect(key);
@@ -549,6 +607,14 @@ impl Config {
             let Some(iface) = p.interface.clone() else {
                 continue;
             };
+            if p.wan_cost_ms.is_some() {
+                let found = perekat_linux_io::interface_ipv4(&iface)?;
+                p.local
+                    .set_ip(found.map_or(Ipv4Addr::UNSPECIFIED, |(ip, _)| ip).into());
+                p.ifindex = found.map(|(_, index)| index);
+                resolved_any = true;
+                continue;
+            }
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
             let (ip, ifindex) = loop {
                 if let Some(found) = perekat_linux_io::interface_ipv4(&iface)? {
@@ -591,6 +657,19 @@ impl Config {
             .is_some_and(|gw| gw == new_ip)
         {
             return false;
+        }
+        if let Some(b) = &self.failover {
+            let addr = std::net::IpAddr::V4(new_ip);
+            if new_ip.is_loopback()
+                || !(1..224).contains(&new_ip.octets()[0])
+                || b.peers.iter().any(|a| a.ip() == addr)
+                || self
+                    .paths
+                    .iter()
+                    .any(|p| p.peer.is_some_and(|a| a.ip() == addr))
+            {
+                return false;
+            }
         }
         let p = &self.paths[idx];
         let new_local = SocketAddr::new(std::net::IpAddr::V4(new_ip), p.local.port());
@@ -754,6 +833,12 @@ impl Config {
     }
     fn validate(&self) -> io::Result<()> {
         self.key()?;
+        if self.traffic.qos.is_some_and(|q| !q.valid()) {
+            return Err(invalid("traffic.qos requires 2..100 ms target and 256 <= min <= initial <= max <= 10000000 kbps"));
+        }
+        if let Some(b) = &self.failover {
+            b.validate(self)?;
+        }
         if self.traffic.hybrid_enabled() && !self.traffic.arq_enabled() {
             return Err(invalid("arq_fec requires bulk_arq"));
         }
@@ -767,6 +852,25 @@ impl Config {
             return Err(invalid("rekey_seconds must be 5 through 3600"));
         }
         crate::routing::validate(self)?;
+        if self.dashboard_lan
+            && (self.dashboard_listen.is_none()
+                || !matches!(
+                    self.gateway,
+                    Some(perekat_gateway::GatewayConfig::Client { .. })
+                ))
+        {
+            return Err(invalid(
+                "dashboard_lan needs a client gateway and dashboard",
+            ));
+        }
+        if let Some(file) = &self.dashboard_history_file {
+            if self.dashboard_listen.is_none() || !file.is_absolute() || file.file_name().is_none()
+            {
+                return Err(invalid(
+                    "dashboard_history_file needs a dashboard and absolute filename",
+                ));
+            }
+        }
         if let Some(addr) = self.dashboard_listen {
             if self.role != Role::Client || !addr.ip().is_loopback() || addr.port() == 0 {
                 return Err(invalid(
@@ -806,6 +910,21 @@ impl Config {
         }
         let own = self.tun.local;
         let peer = self.tun.peer;
+        if self.gateway_repair && self.gateway.is_none() {
+            return Err(invalid("gateway_repair needs a gateway"));
+        }
+        if let Some(v) = self.tun.ipv6 {
+            v.validate(
+                self.gateway
+                    .as_ref()
+                    .ok_or_else(|| invalid("tun.ipv6 requires gateway"))?,
+            )?;
+            if self.floor_outer_mtu < 1280 + self.largest_overhead() {
+                return Err(invalid(
+                    "IPv6 requires at least 1280 inner bytes on every path",
+                ));
+            }
+        }
         if self.enable_ip_forward && self.gateway.is_none() {
             return Err(invalid("enable_ip_forward needs a gateway"));
         }
@@ -833,6 +952,38 @@ impl Config {
             return Err(invalid("probe floor leaves fewer than 576 inner bytes"));
         }
         let mut names = HashSet::new();
+        let wan = self.paths.iter().any(|p| p.wan_cost_ms.is_some());
+        if wan
+            && (self.paths.len() < 2
+                || self.paths.iter().any(|p| {
+                    p.wan_cost_ms.is_none()
+                        || p.transport != Transport::Udp
+                        || p.interface.is_none()
+                })
+                || self.traffic.fast_roaming == Some(true))
+        {
+            return Err(invalid("WAN requires at least two UDP paths with interface and wan_cost_ms on every path and no fast_roaming"));
+        }
+        if wan
+            && self.role == Role::Client
+            && self
+                .paths
+                .iter()
+                .map(|p| &p.interface)
+                .collect::<HashSet<_>>()
+                .len()
+                < 2
+        {
+            return Err(invalid("WAN clients require distinct interfaces"));
+        }
+        if self.traffic.realtime_tcp_ports.contains(&0)
+            || self.traffic.realtime_tcp_ports.len() > 256
+            || (!wan && self.traffic.qos.is_none() && !self.traffic.realtime_tcp_ports.is_empty())
+        {
+            return Err(invalid(
+                "realtime_tcp_ports requires WAN or QoS and up to 256 nonzero ports",
+            ));
+        }
         let mut sockets = HashSet::new();
         for (i, p) in self.paths.iter().enumerate() {
             if let Some(iface) = &p.interface {
@@ -958,6 +1109,13 @@ impl Config {
                     }
                     if tls.connections.is_some_and(|n| !(1..=4).contains(&n)) {
                         return Err(invalid("tls.connections must be 1 through 4"));
+                    }
+                    if tls.min_connections.is_some_and(|min| {
+                        self.role != Role::Client
+                            || p.local.port() != 0
+                            || !(1..tls.connections.unwrap_or(1)).contains(&min)
+                    }) {
+                        return Err(invalid("tls.min_connections requires a client with local port 0 and 1 <= min_connections < connections"));
                     }
                     if tls.syn_hedge && (self.role != Role::Client || p.local.port() != 0) {
                         return Err(invalid("tls.syn_hedge requires a client with local port 0"));
@@ -1180,6 +1338,48 @@ mod stats_target_tests {
     }
 
     #[test]
+    fn history_protects_bundled_profiles_and_file_aliases() {
+        let node = Node::new();
+        let path = node.0.join("node.json");
+        node.load(Path::new("status.json")).unwrap();
+        let mut cfg: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        cfg.as_object_mut().unwrap().remove("identity");
+        cfg["bundle_paths"] = json!(true);
+        cfg["private_key_file"] = json!("primary");
+        cfg["peer_public_key"] = json!("02".repeat(32));
+        cfg["failover"] = json!({"private_key_file":"backup", "peer_public_key":"03".repeat(32),
+                                "peers":["203.0.113.2:443"]});
+        cfg["dashboard_listen"] = json!("127.0.0.1:8787");
+        cfg["stats_file"] = json!(node.0.join("status"));
+        for name in ["primary", "backup"] {
+            fs::write(node.0.join(name), "fixture").unwrap();
+        }
+        fs::hard_link(node.0.join("backup"), node.0.join("alias")).unwrap();
+        for name in [
+            "history",
+            "node.json",
+            "primary",
+            "backup",
+            "alias",
+            "status",
+            "main.pem",
+        ] {
+            cfg["dashboard_history_file"] = json!(node.0.join(name));
+            fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+            let result = Config::load(&path);
+            if name == "history" {
+                result.unwrap();
+            } else {
+                assert_eq!(
+                    result.unwrap_err().kind(),
+                    io::ErrorKind::InvalidInput,
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn protects_config_cidr_files_and_both_dns_trust_stores() {
         let node = Node::new();
         node.load(Path::new("status.json")).unwrap();
@@ -1314,6 +1514,29 @@ mod carrier_config_tests {
     }
 
     #[test]
+    fn ipv6_requires_a_gateway_and_physical_mtu() {
+        let mut c = config(vec![udp()]);
+        assert!(c.tun.ipv6.is_none());
+        c.tun.ipv6 = Some(
+            serde_json::from_value(json!({
+                "local":"fd77::2","peer":"fd77::1","lan":"fd10::/64","egress":"2001:db8::1"
+            }))
+            .unwrap(),
+        );
+        c.floor_outer_mtu = 1280 + c.largest_overhead();
+        assert!(c.validate().is_err());
+        c.gateway = Some(
+            serde_json::from_value(json!({
+                "mode":"server","egress_interface":"wan","egress_source_ip":"192.0.2.2"
+            }))
+            .unwrap(),
+        );
+        c.validate().unwrap();
+        c.floor_outer_mtu -= 1;
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
     fn dashboard_is_opt_in_and_local_to_the_client() {
         let mut c = config(vec![udp()]);
         assert!(c.dashboard_listen.is_none());
@@ -1441,6 +1664,29 @@ mod carrier_config_tests {
         assert!(c.validate().is_err());
         c.paths[0].tls.as_mut().unwrap().server_name = Some("perekat.test".to_owned());
         assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn adaptive_tls_requires_client_and_bounded_pool() {
+        let mut path = stream();
+        path["tls"]["connections"] = json!(4);
+        path["tls"]["min_connections"] = json!(1);
+        let mut c = config(vec![path]);
+        assert!(c
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("min_connections"));
+        c.role = Role::Client;
+        c.paths[0].peer = Some("192.0.2.1:443".parse().unwrap());
+        c.paths[0].tls.as_mut().unwrap().server_name = Some("perekat.test".to_owned());
+        assert!(c.validate().is_err());
+        c.paths[0].local.set_port(0);
+        c.validate().unwrap();
+        for n in [0, 4, 5] {
+            c.paths[0].tls.as_mut().unwrap().min_connections = Some(n);
+            assert!(c.validate().is_err());
+        }
     }
 
     #[test]
@@ -1699,3 +1945,7 @@ mod universal_defaults {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "wan_tests.rs"]
+mod wan_tests;

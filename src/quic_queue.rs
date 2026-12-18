@@ -172,7 +172,7 @@ fn run(mut q: Queue, policy: &Policy, stop: &AtomicBool) -> io::Result<()> {
             pending.insert(flow, p);
             continue;
         }
-        let route = matches!(found, Found::Name(ref name) if policy.direct_name(name));
+        let route = matches!(found, Found::Name(ref name) if policy.direct_sni(flow.client(),flow.destination(),name));
         for msg in p.packets {
             send(&mut q, msg, route)?;
         }
@@ -191,8 +191,7 @@ mod tests {
     fn verdict_enoent_is_ignored_while_other_errors_propagate() {
         assert!(check_verdict_result(Ok(())).is_ok());
         assert!(check_verdict_result(Err(io::Error::from_raw_os_error(libc::ENOENT))).is_ok());
-        let err =
-            check_verdict_result(Err(io::Error::from_raw_os_error(libc::EBADF))).unwrap_err();
+        let err = check_verdict_result(Err(io::Error::from_raw_os_error(libc::EBADF))).unwrap_err();
         assert_eq!(err.raw_os_error(), Some(libc::EBADF));
     }
 }

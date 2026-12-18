@@ -12,9 +12,19 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 const BAD_REQUEST: &str = "400 Bad Request";
 const FORBIDDEN: &str = "403 Forbidden";
 
+type Explain = std::sync::Arc<dyn Fn(Ipv4Addr, &str) -> Option<Vec<u8>> + Send + Sync>;
+#[derive(Clone, Copy)]
+pub(super) enum Query {
+    Live(Option<u64>),
+    Level(usize),
+    Report,
+    Metrics,
+}
+
 pub(super) async fn serve(
+    explain: Explain,
     listener: TcpListener,
-    api: impl Fn(Option<u64>) -> Vec<u8> + Clone + Send + Sync + 'static,
+    api: impl Fn(Query) -> Vec<u8> + Clone + Send + Sync + 'static,
 ) -> io::Result<()> {
     if !listener.local_addr()?.ip().is_loopback() {
         return Err(io::Error::new(
@@ -38,8 +48,9 @@ pub(super) async fn serve(
                 };
                 if peer.ip().is_loopback() {
                     let api = api.clone();
+                    let explain=explain.clone();
                     connections.spawn(async move {
-                        let _ = timeout(REQUEST_TIMEOUT, respond(stream, api)).await;
+                        let _ = timeout(REQUEST_TIMEOUT, respond(stream, api, explain)).await;
                     });
                 }
             }
@@ -69,7 +80,11 @@ fn local_host(authority: &str) -> bool {
 
 type Content = (&'static str, Cow<'static, [u8]>);
 
-fn route(input: &[u8], api: impl FnOnce(Option<u64>) -> Vec<u8>) -> Result<Content, &'static str> {
+fn route(
+    explain: &Explain,
+    input: &[u8],
+    api: impl FnOnce(Query) -> Vec<u8>,
+) -> Result<Content, &'static str> {
     let mut headers = [httparse::EMPTY_HEADER; 32];
     let mut req = httparse::Request::new(&mut headers);
     if req.parse(input) != Ok(httparse::Status::Complete(input.len())) {
@@ -120,14 +135,41 @@ fn route(input: &[u8], api: impl FnOnce(Option<u64>) -> Vec<u8>) -> Result<Conte
             "text/javascript",
             Cow::Borrowed(include_bytes!("../../web/app.js")),
         )),
-        "/api/live" => Ok(("application/json", Cow::Owned(api(None)))),
+        "/api/explain" => {
+            let one = |key: &str| {
+                let mut values = req
+                    .headers
+                    .iter()
+                    .filter(|h| h.name.eq_ignore_ascii_case(key));
+                let value = values.next().ok_or(BAD_REQUEST)?.value;
+                if values.next().is_some() {
+                    return Err(BAD_REQUEST);
+                }
+                std::str::from_utf8(value).map_err(|_| BAD_REQUEST)
+            };
+            let client = one("X-Perekat-Client")?.parse().map_err(|_| BAD_REQUEST)?;
+            let target = one("X-Perekat-Target")?;
+            Ok((
+                "application/json",
+                Cow::Owned(explain(client, target).ok_or(BAD_REQUEST)?),
+            ))
+        }
+        "/metrics" => Ok(("text/plain; version=0.0.4", Cow::Owned(api(Query::Metrics)))),
+        "/api/report" => Ok(("application/json", Cow::Owned(api(Query::Report)))),
+        "/api/hour" => Ok(("application/json", Cow::Owned(api(Query::Level(0))))),
+        "/api/day" => Ok(("application/json", Cow::Owned(api(Query::Level(1))))),
+        "/api/week" => Ok(("application/json", Cow::Owned(api(Query::Level(2))))),
+        "/api/live" => Ok(("application/json", Cow::Owned(api(Query::Live(None))))),
         path if path.starts_with("/api/live?") => {
             let since = path
                 .strip_prefix("/api/live?since=")
                 .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|s| s.parse().ok())
                 .ok_or(BAD_REQUEST)?;
-            Ok(("application/json", Cow::Owned(api(Some(since)))))
+            Ok((
+                "application/json",
+                Cow::Owned(api(Query::Live(Some(since)))),
+            ))
         }
         _ => Err("404 Not Found"),
     }
@@ -135,7 +177,8 @@ fn route(input: &[u8], api: impl FnOnce(Option<u64>) -> Vec<u8>) -> Result<Conte
 
 async fn respond(
     mut stream: TcpStream,
-    api: impl FnOnce(Option<u64>) -> Vec<u8>,
+    api: impl FnOnce(Query) -> Vec<u8>,
+    explain: Explain,
 ) -> io::Result<()> {
     let mut buf = vec![0; 8192];
     let mut used = 0;
@@ -150,7 +193,7 @@ async fn respond(
             break;
         }
     }
-    let (status, mime, body) = match route(&buf[..used], api) {
+    let (status, mime, body) = match route(&explain, &buf[..used], api) {
         Ok((mime, body)) => ("200 OK", mime, body),
         Err(status) => (status, "text/plain", Cow::Borrowed(status.as_bytes())),
     };
@@ -175,7 +218,14 @@ mod tests {
     async fn get(target: &str, headers: &str) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(serve(listener, |since| serde_json::to_vec(&since).unwrap()));
+        let server = tokio::spawn(serve(
+            std::sync::Arc::new(|_, s| (s == "example.org").then(|| b"{}".to_vec())),
+            listener,
+            |q| match q {
+                Query::Live(since) => serde_json::to_vec(&since).unwrap(),
+                _ => vec![],
+            },
+        ));
         let mut client = TcpStream::connect(addr).await.unwrap();
         let req = format!("GET {target} HTTP/1.1\r\n{headers}\r\n\r\n");
         client.write_all(req.as_bytes()).await.unwrap();
@@ -195,6 +245,9 @@ mod tests {
                 "text/javascript",
                 include_str!("../../web/app.js"),
             ),
+            ("/metrics", "text/plain; version=0.0.4", ""),
+            ("/api/report", "application/json", ""),
+            ("/api/week", "application/json", ""),
             ("/api/live", "application/json", "null"),
             ("/api/live?since=123", "application/json", "123"),
         ] {
@@ -215,6 +268,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn explicit_explain_only() {
+        let h = "Host: localhost\r\nX-Perekat-Client: 192.168.1.5\r\nX-Perekat-Target: example.org";
+        assert!(get("/api/explain", h).await.ends_with("\r\n\r\n{}"));
+        for (extra, code) in [
+            ("\r\nOrigin: http://other.test", 403),
+            ("\r\nX-Perekat-Client: 192.168.1.6", 400),
+            ("\r\nSec-Fetch-Site: cross-site", 403),
+        ] {
+            assert!(get("/api/explain", &format!("{h}{extra}"))
+                .await
+                .starts_with(&format!("HTTP/1.1 {code}")));
+        }
+        assert!(get("/api/explain", "Host: localhost")
+            .await
+            .starts_with("HTTP/1.1 400"));
+    }
+
+    #[tokio::test]
     async fn rejects_external_and_ambiguous_requests() {
         for headers in [
             "Host: other.test:8787",
@@ -225,7 +296,9 @@ mod tests {
             "Host: localhost\r\nSec-Fetch-Site: cross-site",
             "Host: localhost\r\nOrigin: http://localhost:9999",
         ] {
-            assert!(get("/api/live", headers).await.starts_with("HTTP/1.1 403"));
+            for url in ["/api/live", "/api/report", "/metrics", "/api/day"] {
+                assert!(get(url, headers).await.starts_with("HTTP/1.1 403"));
+            }
         }
         for target in [
             "/api/live?since=",
@@ -246,7 +319,12 @@ mod tests {
             "GET /api/live HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n",
             "GET /api/live HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\n",
         ] {
-            assert!(route(request.as_bytes(), |_| panic!("unexpected API call")).is_err());
+            assert!(route(
+                &(std::sync::Arc::new(|_, _: &str| None) as Explain),
+                request.as_bytes(),
+                |_| panic!("unexpected API call")
+            )
+            .is_err());
         }
     }
 }

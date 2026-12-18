@@ -797,3 +797,7 @@ fn pooled_server_accept_loop_survives_aborted_scanner_connections() {
     });
     assert_eq!(rx[0].data, b"still-alive");
 }
+
+#[cfg(target_os = "linux")]
+#[path = "carrier/adaptive.rs"]
+mod adaptive;

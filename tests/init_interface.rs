@@ -117,3 +117,33 @@ fn init_rejects_ambiguous_or_invalid_wan_before_writing_files() {
         reject(&["--client-interface", invalid]);
     }
 }
+
+#[test]
+fn init_dual_stack_requires_complete_pair() {
+    let dir = Workspace::new();
+    let mut args = vec!["--client-interface", "wan0", "--ipv6-lan", "fd10::/64"];
+    assert!(!dir.init(&args).status.success());
+    args.extend([
+        "--ipv6-client",
+        "fd77::1",
+        "--ipv6-server",
+        "fd77::2",
+        "--ipv6-egress",
+        "2001:db8:3::1",
+    ]);
+    let output = dir.init(&args);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let client = dir.read("client");
+    let server = dir.read("server");
+    assert_eq!(client["floor_outer_mtu"], 1400);
+    assert_eq!(
+        client["tun"]["ipv6"]["peer"],
+        server["tun"]["ipv6"]["local"]
+    );
+    assert!(client["tun"]["ipv6"].get("egress").is_none());
+    assert_eq!(server["tun"]["ipv6"]["egress"], "2001:db8:3::1");
+}

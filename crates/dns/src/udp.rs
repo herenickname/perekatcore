@@ -33,7 +33,7 @@ pub(super) struct Batch {
 }
 
 pub(super) fn admit(
-    root: &State,
+    root: &Arc<State>,
     tx: &SyncSender<Job>,
     request: &[u8],
     addr: SocketAddr,

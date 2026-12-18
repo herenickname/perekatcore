@@ -1,5 +1,7 @@
 //! Linux IPv4 LAN forwarding with source NAT and an owned policy routing table.
+mod ipv6;
 use ipnet::Ipv4Net;
+pub use ipv6::Ipv6;
 use serde::{Deserialize, Serialize};
 use std::{io, net::Ipv4Addr};
 
@@ -250,6 +252,13 @@ pub const BITTORRENT: u32 = 0x504b03;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientPolicy {
+    /// Detect a changed grant policy after a crash without persisting names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain_digest: Option<[u8; 32]>,
+    #[serde(default)]
+    pub device_mode: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<(Ipv4Net, Ipv4Net, bool)>,
     pub direct: Vec<Ipv4Net>,
     pub peers: Vec<Ipv4Addr>,
     pub quic_queue: Option<u16>,

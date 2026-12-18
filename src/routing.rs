@@ -1,20 +1,28 @@
+mod devices;
+mod hints;
+#[cfg(target_os = "linux")]
+mod netlink;
 use crate::config::Config;
+use hints::Hints;
 use ipnet::Ipv4Net;
 use perekat_dns::{DnsConfig, DnsPolicy, DnsView};
 use perekat_gateway::{ClientPolicy, GatewayConfig};
 use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     fs, io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
-    sync::{Mutex, RwLock},
+    sync::{Arc, Mutex, RwLock},
     time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RoutingConfig {
+    pub devices: Vec<devices::Device>,
+    #[serde(skip)]
+    pub dual_stack: bool,
     pub direct_cidrs: Vec<Ipv4Net>,
     pub direct_cidr_files: Vec<PathBuf>,
     pub direct_domains: Vec<String>,
@@ -34,6 +42,18 @@ fn suppress() -> bool {
 pub struct SocksConfig {
     pub direct: Option<SocketAddr>,
     pub tunnel: Option<SocketAddr>,
+}
+
+pub fn valid_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 253
+        && n.split('.').all(|s| {
+            !s.is_empty()
+                && s.len() <= 63
+                && !s.starts_with('-')
+                && !s.ends_with('-')
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 pub fn validate(cfg: &Config) -> io::Result<()> {
@@ -64,17 +84,13 @@ pub fn validate(cfg: &Config) -> io::Result<()> {
                 "direct_gateway must be a spare host address in source_cidr",
             ));
         }
-        for n in r.direct_domains.iter().chain(&r.tunnel_domains) {
-            if n.is_empty()
-                || n.len() > 253
-                || !n.split('.').all(|s| {
-                    !s.is_empty()
-                        && s.len() <= 63
-                        && !s.starts_with('-')
-                        && !s.ends_with('-')
-                        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                })
-            {
+        devices::validate(r, *source_cidr)?;
+        for n in r.direct_domains.iter().chain(&r.tunnel_domains).chain(
+            r.devices
+                .iter()
+                .flat_map(|d| d.direct_domains.iter().chain(&d.tunnel_domains)),
+        ) {
+            if !valid_name(n) {
                 return Err(bad("expected a DNS suffix such as example.org"));
             }
         }
@@ -93,6 +109,50 @@ pub fn kernel_policy(cfg: &Config) -> io::Result<Option<ClientPolicy>> {
     let Some(r) = &cfg.routing else {
         return Ok(None);
     };
+    Ok(Some(kernel_from_cidrs(cfg, r, &global_cidrs(r)?)))
+}
+#[cfg(target_os = "linux")]
+fn domain_digest(r: &RoutingConfig) -> [u8; 32] {
+    let devices: Vec<_> = r
+        .devices
+        .iter()
+        .map(|d| (d.client, &d.direct_domains, &d.tunnel_domains))
+        .collect();
+    crate::runtime::reload::digest(
+        &serde_json::to_vec(&(&r.direct_domains, &r.tunnel_domains, devices)).unwrap(),
+    )
+}
+
+pub fn kernel_from_cidrs(cfg: &Config, r: &RoutingConfig, direct: &Vec<Ipv4Net>) -> ClientPolicy {
+    ClientPolicy {
+        #[cfg(target_os = "linux")]
+        domain_digest: Some(domain_digest(r)),
+        #[cfg(not(target_os = "linux"))]
+        domain_digest: None,
+        device_mode: !r.devices.is_empty(),
+        devices: devices::rules(r),
+        direct: Ipv4Net::aggregate(direct),
+        peers: cfg
+            .paths
+            .iter()
+            .filter_map(|p| p.peer)
+            .chain(cfg.failover.iter().flat_map(|b| b.peers.iter().copied()))
+            .filter_map(|peer| match peer.ip() {
+                IpAddr::V4(ip) => Some(ip),
+                _ => None,
+            })
+            .collect(),
+        split_port: cfg
+            .split_tcp
+            .as_ref()
+            .filter(|s| s.enabled && s.install_nft)
+            .map(|s| s.listen_port),
+        quic_queue: r.quic_queue,
+        direct_gateway: r.direct_gateway,
+    }
+}
+
+pub fn global_cidrs(r: &RoutingConfig) -> io::Result<Vec<Ipv4Net>> {
     let mut direct = r.direct_cidrs.clone();
     for file in &r.direct_cidr_files {
         for (line, value) in fs::read_to_string(file)?.lines().enumerate() {
@@ -107,40 +167,49 @@ pub fn kernel_policy(cfg: &Config) -> io::Result<Option<ClientPolicy>> {
             }
         }
     }
-    Ok(Some(ClientPolicy {
-        direct: Ipv4Net::aggregate(&direct),
-        peers: cfg
-            .paths
-            .iter()
-            .filter_map(|p| match p.peer?.ip() {
-                IpAddr::V4(ip) => Some(ip),
-                _ => None,
-            })
-            .collect(),
-        split_port: cfg
-            .split_tcp
-            .as_ref()
-            .filter(|s| s.enabled && s.install_nft)
-            .map(|s| s.listen_port),
-        quic_queue: r.quic_queue,
-        direct_gateway: r.direct_gateway,
-    }))
+    Ok(direct)
 }
 
 pub struct Policy {
     pub config: RoutingConfig,
+    layers: Vec<devices::Layer>,
+    rules: Vec<(Ipv4Net, Ipv4Net, bool)>,
     domains: HashMap<String, bool>,
     table: String,
+    owner: Option<String>,
     // Serializes nft transactions and memory commits across DNS workers without
     // stalling Split-TCP accept readers on the single-threaded mux loop.
-    nft_lock: Mutex<()>,
-    hints: RwLock<HashMap<(Ipv4Addr, Ipv4Addr, bool), Instant>>,
+    nft_lock: Arc<Mutex<()>>,
+    current: RwLock<Option<Arc<Policy>>>,
+    pub global: Vec<Ipv4Net>,
+    hints: Arc<RwLock<Hints>>,
 }
 impl Policy {
-    pub fn new(config: RoutingConfig, tun: &str) -> io::Result<Self> {
+    pub fn latest(&self) -> Option<Arc<Self>> {
+        self.current.read().unwrap().clone()
+    }
+    #[cfg(target_os = "linux")]
+    pub fn replace(
+        &self,
+        mut next: Self,
+        kernel: ClientPolicy,
+        gateway: &mut perekat_gateway::Gateway,
+    ) -> io::Result<()> {
+        next.hints = self.hints.clone();
+        next.nft_lock = self.nft_lock.clone();
+        next.table = self.table.clone();
+        next.owner = self.owner.clone();
+        let _tx = self.nft_lock.lock().unwrap();
+        gateway.reload_policy(kernel)?;
+        self.hints.write().unwrap().clear_direct();
+        *self.current.write().unwrap() = Some(Arc::new(next));
+        Ok(())
+    }
+    pub fn new(config: RoutingConfig, tun: &str, owner: Option<String>) -> io::Result<Self> {
         let table = perekat_gateway::policy_table(tun);
-        let mut hints = HashMap::new();
+        let mut hints = Hints::default();
         for (direct, set) in [(true, "dns_direct"), (false, "dns_tunnel")] {
+            let started = Instant::now();
             let output = std::process::Command::new("nft")
                 .args(["-j", "list", "set", "inet", &table, set])
                 .output()?;
@@ -154,6 +223,11 @@ impl Policy {
                 .as_array()
                 .and_then(|rows| rows.iter().find_map(|r| r.get("set")))
                 .ok_or_else(|| io::Error::other("missing policy set"))?;
+            if let Some(token) = &owner {
+                if entries["comment"] != format!("{token}.{set}") {
+                    return Err(io::Error::other("foreign DNS set"));
+                }
+            }
             let now = Instant::now();
             for element in entries
                 .get("elem")
@@ -170,85 +244,100 @@ impl Policy {
                 // weakening an existing tunnel decision when the TTL is refreshed.
                 hints.insert(
                     (pair[0], pair[1], direct),
-                    now + Duration::from_secs(seconds + u64::from(!direct)),
-                );
+                    if direct { started } else { now }
+                        + Duration::from_secs(seconds.min(u32::MAX as u64) + u64::from(!direct)),
+                    false,
+                )?;
             }
         }
-        Ok(Self {
-            domains: Self::domain_index(&config),
+        let mut policy = Self::offline(config);
+        policy.owner = owner;
+        policy.table = table;
+        policy.hints = Arc::new(RwLock::new(hints));
+        Ok(policy)
+    }
+    pub fn offline(config: RoutingConfig) -> Self {
+        Self {
+            layers: Self::layers(&config),
+            rules: devices::rules(&config),
+            domains: Self::index(&config.direct_domains, &config.tunnel_domains),
             config,
-            table,
-            nft_lock: Mutex::new(()),
-            hints: RwLock::new(hints),
-        })
-    }
-    pub fn direct_name(&self, name: &str) -> bool {
-        self.domain_route(name) == Some(true)
-    }
-    fn domain_index(config: &RoutingConfig) -> HashMap<String, bool> {
-        let mut domains =
-            HashMap::with_capacity(config.direct_domains.len() + config.tunnel_domains.len());
-        // A tunnel rule wins a tie, including across different spellings.
-        for (rules, direct) in [
-            (&config.direct_domains, true),
-            (&config.tunnel_domains, false),
-        ] {
-            for suffix in rules {
-                domains.insert(suffix.to_ascii_lowercase(), direct);
-            }
+            owner: None,
+            table: String::new(),
+            nft_lock: Arc::default(),
+            current: RwLock::default(),
+            global: vec![],
+            hints: Arc::default(),
         }
-        domains
     }
-    fn domain_route(&self, name: &str) -> Option<bool> {
-        if self.domains.is_empty() || !name.is_ascii() {
-            return None;
-        }
-        // DNS already supplies lowercase names. Only mixed-case SNI needs a copy.
-        let name = name.trim_end_matches('.');
-        let folded = name
-            .bytes()
-            .any(|b| b.is_ascii_uppercase())
-            .then(|| name.to_ascii_lowercase());
-        let mut suffix = folded.as_deref().unwrap_or(name);
-        loop {
-            if let Some(&direct) = self.domains.get(suffix) {
-                return Some(direct);
-            }
-            // Removing one whole label at a time gives the longest match first.
-            suffix = suffix.split_once('.')?.1;
-        }
+    #[cfg(target_os = "linux")]
+    pub fn reconcile_gateway(
+        &self,
+        gateway: &mut perekat_gateway::Gateway,
+        intercept: bool,
+    ) -> io::Result<&'static str> {
+        let _tx = self
+            .nft_lock
+            .lock()
+            .map_err(|_| io::Error::other("DNS policy lock"))?;
+        let hints = self
+            .hints
+            .read()
+            .map_err(|_| io::Error::other("DNS policy lock"))?;
+        gateway.reconcile(&hints.snapshot(), intercept)
+    }
+
+    fn index(direct: &[String], tunnel: &[String]) -> HashMap<String, bool> {
+        direct
+            .iter()
+            .map(|n| (n.to_ascii_lowercase(), true))
+            .chain(tunnel.iter().map(|n| (n.to_ascii_lowercase(), false)))
+            .collect()
     }
     pub fn direct_hint(&self, client: Ipv4Addr, ip: Ipv4Addr) -> bool {
-        let h = self.hints.read().unwrap();
-        let live = |direct| {
-            h.get(&(client, ip, direct))
-                .is_some_and(|t| *t > Instant::now())
+        let Ok(_tx) = self.nft_lock.try_lock() else {
+            return false;
         };
-        live(true) && !live(false)
+        if self.latest().is_some_and(|p| !p.layers.is_empty()) {
+            return false;
+        }
+        let [tunnel, direct] = self.ttl(client, ip);
+        tunnel == 0 && direct > 0 && !matches!(self.cidr(client, ip), Some((_, _, false)))
     }
 }
 impl DnsPolicy for Policy {
-    fn select(&self, _: IpAddr, name: &str, qtype: u16) -> DnsView {
-        if self.config.suppress_ipv6_hints && matches!(qtype, 28 | 64 | 65) {
+    fn select(&self, client: IpAddr, name: &str, qtype: u16) -> DnsView {
+        if let Some(p) = self.latest() {
+            return p.select(client, name, qtype);
+        }
+        if self.config.dual_stack && matches!(qtype, 28 | 64 | 65) {
+            DnsView::Primary
+        } else if self.config.suppress_ipv6_hints && matches!(qtype, 28 | 64 | 65) {
             DnsView::NoData
-        } else if self.config.direct_dns.is_some() && self.direct_name(name) {
+        } else if self.config.direct_dns.is_some()
+            && match client.to_canonical() {
+                IpAddr::V4(ip) => self.domain(ip, name).is_some_and(|m| m.2),
+                IpAddr::V6(_) => self
+                    .domain(Ipv4Addr::UNSPECIFIED, name)
+                    .is_some_and(|m| m.2),
+            }
+        {
             DnsView::Secondary
         } else {
             DnsView::Primary
         }
     }
     fn observe(&self, client: IpAddr, name: &str, records: &[(Ipv4Addr, u32)]) -> io::Result<()> {
-        use std::{
-            io::Write,
-            process::{Command, Stdio},
-        };
+        if let Some(p) = self.latest() {
+            return p.observe(client, name, records);
+        }
         let Some(client) = (match client {
             IpAddr::V4(v) => Some(v),
             IpAddr::V6(v) => v.to_ipv4_mapped(),
         }) else {
             return Ok(());
         };
-        let Some(direct) = self.domain_route(name) else {
+        let Some(direct) = self.domain(client, name).map(|m| m.2) else {
             return Ok(());
         };
         let set = if direct { "dns_direct" } else { "dns_tunnel" };
@@ -256,54 +345,41 @@ impl DnsPolicy for Policy {
             .nft_lock
             .lock()
             .map_err(|_| io::Error::other("DNS policy lock"))?;
+        let lock_error = |_| io::Error::other("DNS policy lock");
+        #[cfg(target_os = "linux")]
+        if let Some(token) = &self.owner {
+            netlink::verify(&self.table, set, token)?;
+        }
         let now = Instant::now();
-        let updates = {
-            let mut hints = self
-                .hints
-                .write()
-                .map_err(|_| io::Error::other("DNS policy lock"))?;
-            hints.retain(|_, t| *t > now);
-            let mut updates = BTreeMap::new();
-            for &(ip, ttl) in records {
-                let ttl = Duration::from_secs(u64::from(ttl.max(1)));
-                let expiry = now + ttl;
-                let cached = hints.get(&(client, ip, direct)).copied().unwrap_or(now);
-                let end = updates.entry(ip).or_insert(cached);
-                *end = (*end).max(expiry);
-            }
-            let new_keys = updates
-                .keys()
-                .filter(|ip| !hints.contains_key(&(client, **ip, direct)))
-                .count();
-            if hints.len() + new_keys > 65536 {
-                return Err(io::Error::other("DNS policy set full"));
-            }
-            updates
+        let filtered;
+        let records = if direct && !self.layers.is_empty() {
+            filtered = records
+                .iter()
+                .copied()
+                .filter(|r| r.1 != 0)
+                .collect::<Vec<_>>();
+            &filtered[..]
+        } else {
+            records
         };
-        let mut script = String::new();
-        for (ip, expiry) in &updates {
-            let ms = expiry.saturating_duration_since(now).as_millis();
-            script+=&format!("destroy element inet {} {set} {{ {client} . {ip} }}\nadd element inet {} {set} {{ {client} . {ip} timeout {ms}ms }}\n",self.table,self.table);
-        }
-        let mut child = Command::new("nft")
-            .args(["-f", "-"])
-            .stdin(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let write = child.stdin.take().unwrap().write_all(script.as_bytes());
-        let out = child.wait_with_output()?;
-        write?;
-        if !out.status.success() {
-            return Err(io::Error::other(
-                String::from_utf8_lossy(&out.stderr).into_owned(),
-            ));
-        }
-        let mut hints = self
+        let updates = self
             .hints
             .write()
-            .map_err(|_| io::Error::other("DNS policy lock"))?;
-        for (ip, expiry) in updates {
-            hints.insert((client, ip, direct), expiry);
+            .map_err(lock_error)?
+            .prepare(client, direct, records, now)?;
+        if updates.is_empty() {
+            return Ok(());
+        }
+        #[cfg(target_os = "linux")]
+        netlink::commit(&self.table, set, client, &updates)?;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (&self.table, set);
+            Err(io::Error::from(io::ErrorKind::Unsupported))?;
+        }
+        let mut hints = self.hints.write().map_err(lock_error)?;
+        for (ip, ms) in updates {
+            hints.insert((client, ip, direct), now + Duration::from_millis(ms), true)?;
         }
         Ok(())
     }
@@ -335,6 +411,36 @@ mod tests {
         (direct.is_some() || tunnel.is_some()).then_some(direct > tunnel)
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lease_tracks_device_domains_without_cidrs() {
+        let mut r: RoutingConfig = serde_json::from_str(
+            r#"{"devices":[{"client":"192.168.1.1","direct_domains":["a.test"]}]}"#,
+        )
+        .unwrap();
+        let initial = domain_digest(&r);
+        r.devices[0].client = "192.168.1.2/32".parse().unwrap();
+        assert_ne!(initial, domain_digest(&r));
+        let moved = domain_digest(&r);
+        r.devices[0].direct_domains[0] = "b.test".into();
+        assert_ne!(moved, domain_digest(&r));
+    }
+
+    #[test]
+    fn dual_stack_aaaa_uses_primary() {
+        let mut policy = Policy::offline(serde_json::from_str("{}").unwrap());
+        let client = "192.168.10.2".parse().unwrap();
+        assert!(matches!(
+            policy.select(client, "example.test", 28),
+            DnsView::NoData
+        ));
+        policy.config.dual_stack = true;
+        assert!(matches!(
+            policy.select(client, "example.test", 28),
+            DnsView::Primary
+        ));
+    }
+
     #[test]
     fn indexed_domain_routes_match_the_linear_policy() {
         let config = RoutingConfig {
@@ -351,13 +457,8 @@ mod tests {
                 .to_vec(),
             ..Default::default()
         };
-        let policy = Policy {
-            domains: Policy::domain_index(&config),
-            config,
-            table: String::new(),
-            nft_lock: Mutex::new(()),
-            hints: RwLock::new(HashMap::new()),
-        };
+        let policy = Policy::offline(config);
+        let client = Ipv4Addr::LOCALHOST;
         for suffix in policy
             .config
             .direct_domains
@@ -370,15 +471,23 @@ mod tests {
                 for dot in ["", ".", ".."] {
                     let name = format!("{prefix}{suffix}{dot}");
                     assert_eq!(
-                        policy.domain_route(&name),
+                        policy.domain(client, &name).map(|m| m.2),
                         linear(&policy.config, &name),
                         "{name}"
                     );
                 }
             }
         }
-        assert_eq!(policy.domain_route("a.Both.Test."), Some(false));
-        assert!(policy.direct_name("CDN.private.EXAMPLE.org"));
-        assert_eq!(policy.domain_route("notexample.org"), None);
+        assert_eq!(
+            policy.domain(client, "a.Both.Test.").map(|m| m.2),
+            Some(false)
+        );
+        assert!(policy.domain(client, "CDN.private.EXAMPLE.org").unwrap().2);
+        assert_eq!(policy.domain(client, "notexample.org").map(|m| m.2), None);
     }
 }
+
+#[cfg(test)]
+mod device_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod netlink_tests;

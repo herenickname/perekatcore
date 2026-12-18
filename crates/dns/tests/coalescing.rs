@@ -451,3 +451,80 @@ fn a_shared_timeout_serves_each_stale_reply_and_allows_the_next_refresh() {
     assert_eq!(f.stats().primary.upstream_queries, 3);
     no_more_packets(&up);
 }
+
+#[test]
+fn reload_drains_old_batches_and_replaces_secondary() {
+    use perekat_dns::{DnsPolicy, DnsView};
+    use std::{
+        net::IpAddr,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+    };
+    struct Switch(AtomicBool);
+    impl DnsPolicy for Switch {
+        fn select(&self, _: IpAddr, _: &str, _: u16) -> DnsView {
+            if self.0.load(Ordering::Acquire) {
+                DnsView::Secondary
+            } else {
+                DnsView::Primary
+            }
+        }
+        fn observe(&self, _: IpAddr, _: &str, _: &[(Ipv4Addr, u32)]) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let primary = socket(1);
+    let first = socket(1);
+    let second = socket(1);
+    let policy = Arc::new(Switch(AtomicBool::new(true)));
+    let cfg = config(&primary, 4);
+    let f =
+        DnsForwarder::start_with_policy(&cfg, Some(&config(&first, 4)), policy.clone()).unwrap();
+    let client = send(&f, 1, &query(1));
+    let (slow, peer) = receive(&first);
+    let live = f.live();
+    let next = config(&second, 4);
+    let updated = cfg.clone();
+    let join = thread::spawn(move || live.replace(&updated, Some(&next), || Ok(())));
+    thread::sleep(Duration::from_millis(25));
+    assert!(!join.is_finished());
+    first.send_to(&answer(&slow, 1), peer).unwrap();
+    assert_eq!(receive(&client).0, answer(&query(1), 1));
+    join.join().unwrap().unwrap();
+    for (up, marker) in [(&second, 2), (&primary, 3)] {
+        if marker == 3 {
+            f.live()
+                .replace(&cfg, None, || {
+                    policy.0.store(false, Ordering::Release);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        let clients = (1..=12)
+            .map(|id| (id, send(&f, 1, &query(id))))
+            .collect::<Vec<_>>();
+        let (q, src) = receive(up);
+        wait_for_queries(&f, 12);
+        up.send_to(&answer(&q, marker), src).unwrap();
+        for (id, s) in clients {
+            assert_eq!(receive(&s).0, answer(&query(id), marker));
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                receive(&send(&f, 1, &query(42))).0,
+                answer(&query(42), marker)
+            );
+        }
+        no_more_packets(up);
+    }
+    let mut looping = cfg.clone();
+    looping.upstream = f.local_addr();
+    assert!(f.live().replace(&cfg, Some(&looping), || panic!()).is_err());
+    assert!(f
+        .live()
+        .replace(&cfg, None, || Err(io::Error::other("rollback")))
+        .is_err());
+    assert_eq!(receive(&send(&f, 1, &query(42))).0, answer(&query(42), 3));
+}

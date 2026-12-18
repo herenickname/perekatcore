@@ -1,5 +1,10 @@
 //! Local read-only telemetry. The packet loop never waits for a browser or a history lock.
+mod archive;
+mod export;
 mod http;
+mod lan;
+#[cfg(test)]
+mod panel_tests;
 
 use crate::reachability::{State as Reachability, Status as ProbeStatus};
 use crate::stats_writer::{Export, State};
@@ -26,7 +31,12 @@ pub struct Dashboard {
     ready: Arc<AtomicBool>,
 }
 
-async fn listen(addr: SocketAddr, history: Arc<Mutex<History>>, ready: Arc<AtomicBool>) {
+async fn listen(
+    diagnostics: Option<Arc<crate::diagnostics::Diagnostics>>,
+    addr: SocketAddr,
+    history: Arc<Mutex<History>>,
+    ready: Arc<AtomicBool>,
+) {
     let mut failed = false;
     loop {
         let result = match tokio::net::TcpListener::bind(addr).await {
@@ -36,8 +46,29 @@ async fn listen(addr: SocketAddr, history: Arc<Mutex<History>>, ready: Arc<Atomi
                 }
                 ready.store(true, Ordering::Release);
                 let reader = history.clone();
-                let result =
-                    http::serve(listener, move |since| reader.lock().unwrap().reply(since)).await;
+                let result = http::serve(
+                    {
+                        let diagnostics = diagnostics.clone();
+                        let snapshots = history.clone();
+                        Arc::new(move |client, target| {
+                            let mut v = diagnostics.as_ref()?.explain(client, target).ok()?;
+                            if let Some(s) = snapshots.lock().ok()?.diagnostic_snapshot() {
+                                v["observed_ready"] = serde_json::json!(s
+                                    .paths
+                                    .iter()
+                                    .filter(|p| p.transport_ready
+                                        && !p.link_down
+                                        && p.inner_mtu.is_some())
+                                    .map(|p| &p.transport)
+                                    .collect::<Vec<_>>());
+                            }
+                            serde_json::to_vec(&v).ok()
+                        })
+                    },
+                    listener,
+                    move |since| reader.lock().unwrap().query(since),
+                )
+                .await;
                 ready.store(false, Ordering::Release);
                 failed = false;
                 result
@@ -55,7 +86,12 @@ async fn listen(addr: SocketAddr, history: Arc<Mutex<History>>, ready: Arc<Atomi
 }
 
 impl Dashboard {
-    pub fn start(addr: SocketAddr, tun: String) -> io::Result<Self> {
+    pub fn start(
+        addr: SocketAddr,
+        cfg: &crate::config::Config,
+        source: Option<lan::Source>,
+        diagnostics: Option<Arc<crate::diagnostics::Diagnostics>>,
+    ) -> io::Result<Self> {
         if !addr.ip().is_loopback() || addr.port() == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -65,16 +101,39 @@ impl Dashboard {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let history = Arc::new(Mutex::new(History::new(tun)));
+        let history = Arc::new(Mutex::new(History::new(cfg.tun.name.clone())));
+        let persistence = cfg.dashboard_history_file.clone().map(|file| {
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            cfg.tun.name.hash(&mut hash);
+            for p in &cfg.paths {
+                p.name.hash(&mut hash);
+                p.peer.hash(&mut hash);
+                p.interface.hash(&mut hash);
+            }
+            if let Some(backup) = &cfg.failover {
+                backup.peers.hash(&mut hash);
+            }
+            (file, cfg.history_inputs(), hash.finish(), cfg.paths.len())
+        });
         let (tx, mut rx) = mpsc::channel::<(Instant, Arc<Value>)>(2);
         let ready = Arc::new(AtomicBool::new(false));
         let bound = ready.clone();
         let worker = thread::Builder::new()
             .name("perekat-dashboard".into())
             .spawn(move || {
+                if let Some(source) = source {
+                    lan::watch(source, Arc::downgrade(&history));
+                }
+                let mut store = persistence.and_then(|(file, inputs, key, count)| {
+                    let mut h = history.lock().unwrap();
+                    archive::Store::open(&mut h, file, inputs, key, count)
+                        .inspect_err(|_| h.disk = Some(State::Failed))
+                        .ok()
+                });
                 runtime.block_on(async move {
                     // History keeps advancing even while the port is occupied.
-                    let server = listen(addr, history.clone(), bound);
+                    let server = listen(diagnostics, addr, history.clone(), bound);
                     tokio::pin!(server);
                     loop {
                         tokio::select! {
@@ -82,7 +141,14 @@ impl Dashboard {
                             message = rx.recv() => {
                                 let Some((now, value)) = message else { break };
                                 match Snapshot::deserialize(value.as_ref()) {
-                                    Ok(snapshot) => history.lock().unwrap().push(now, snapshot),
+                                    Ok(snapshot) => {
+                                        let running = snapshot.running;
+                                        let mut h = history.lock().unwrap();
+                                        h.push(now, snapshot);
+                                        if let Some(store) = &mut store {
+                                            store.update(&mut h, now, running);
+                                        }
+                                    },
                                     Err(e) => eprintln!("invalid dashboard snapshot: {e}"),
                                 }
                             }
@@ -119,8 +185,52 @@ impl Drop for Dashboard {
 
 // Explicit allowlist. Private status also includes socket addresses, TCP tuples and
 // transport details, which must never become part of the HTTP API by accident.
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+struct Failover {
+    backup_active: bool,
+    unavailable: bool,
+    probing: bool,
+    switches: u64,
+    timeouts: u64,
+    rejected: u64,
+    attempts: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Repair {
+    checks: u64,
+    repairs: u64,
+    failures: u64,
+    conflicts: u64,
+    consecutive_failures: u32,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Pacing {
+    rate_kbps: u64,
+    base_us: u64,
+    queue_delay_us: u64,
+    queued_bytes: u64,
+    drops: u64,
+    cuts: u64,
+    split_deferrals: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Mtu {
+    entries: u64,
+    accepted: u64,
+    rejected: u64,
+}
+
 #[derive(Deserialize, Serialize)]
 struct Snapshot {
+    gateway_repair: Option<Repair>,
+    destination_mtu: Option<Mtu>,
+    bulk_reason: Option<String>,
+    realtime_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failover: Option<Failover>,
     running: bool,
     stats_export: Option<Export>,
     authenticated: bool,
@@ -134,10 +244,57 @@ struct Snapshot {
     counters: Counters,
     dns: Option<perekat_dns::DnsStats>,
     split_tcp: Option<SplitTcp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hedge: Option<Hedge>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Hedge {
+    active: bool,
+    circuit_breaker_paused: bool,
+    copies_sent: u64,
+    copy_bytes_sent: u64,
+    split_ctrl_copies_sent: u64,
+    budget_denied: u64,
+    breaker_trips: u64,
+    primary_wins: u64,
+    hedge_saves: u64,
+    duplicates_dropped: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct GreLane {
+    peer_supported: bool,
+    mode: String,
+    active_lane: Option<u8>,
+    backup_lane: Option<u8>,
+    switches: u64,
+    reverts_to_normal: u64,
+    probe_rounds: u64,
+    probes_sent: u64,
+    probes_acked: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct QuicSummary {
+    #[serde(default)]
+    local_port: u16,
+    #[serde(default)]
+    tx_loss_per_mille: u16,
+    #[serde(default)]
+    peer_tx_loss_per_mille: u16,
+    #[serde(default)]
+    ecmp_rotations: u64,
+    #[serde(default)]
+    ecmp_probes: u64,
+    #[serde(default)]
+    secondary_online: bool,
 }
 
 #[derive(Deserialize, Serialize)]
 struct Path {
+    wan_cost_ms: Option<u16>,
+    qos: Option<Pacing>,
     id: PathId,
     name: String,
     transport: String,
@@ -156,27 +313,45 @@ struct Path {
     #[serde(default)]
     rebinds: u64,
     tls: Option<TlsConnects>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quic: Option<QuicSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gre_lane: Option<GreLane>,
 }
 
 #[derive(Deserialize, Serialize)]
 struct TlsConnects {
+    target_connections: Option<u64>,
+    online_connections: Option<u64>,
+    min_connections: Option<u64>,
+    max_connections: Option<u64>,
     syn_hedge: bool,
     connect_attempts: u64,
     slow_connects: u64,
     connect_timeouts: u64,
     syn_hedges: u64,
     syn_hedge_wins: u64,
+    #[serde(default)]
+    ecmp_rotations: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sockets: Vec<TlsSocket>,
 }
 
 #[derive(Deserialize, Serialize)]
 struct TlsSocket {
+    #[serde(default)]
+    sleeping: bool,
+    #[serde(default)]
+    draining: bool,
     id: usize,
     online: bool,
     generation: u64,
     stalled: bool,
     rtt_us: Option<u32>,
+    #[serde(default)]
+    retrans_per_mille: Option<u16>,
+    #[serde(default)]
+    ecmp_rotations: u64,
     unacked: Option<u32>,
     not_sent_bytes: Option<u32>,
     #[serde(default)]
@@ -319,6 +494,15 @@ fn zero(n: &u64) -> bool {
 
 #[derive(Serialize)]
 struct Point {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    queue: Vec<Option<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gateway: Option<[u64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failover: Option<Failover>,
+    jitter: Vec<Option<u64>>,
+    reasons: Vec<usize>,
+    switches: u64,
     t: u64,
     rx: u64,
     tx: u64,
@@ -355,6 +539,9 @@ struct Point {
 }
 
 struct History {
+    archive: archive::Archive,
+    devices: Option<lan::Devices>,
+    disk: Option<State>,
     tun: String,
     started: Instant,
     started_ms: u64,
@@ -365,6 +552,9 @@ struct History {
 impl History {
     fn new(tun: String) -> Self {
         Self {
+            archive: Default::default(),
+            devices: None,
+            disk: None,
             tun,
             started: Instant::now(),
             started_ms: SystemTime::now()
@@ -378,7 +568,35 @@ impl History {
 
     fn push(&mut self, now: Instant, snapshot: Snapshot) {
         let t = now.saturating_duration_since(self.started).as_millis() as u64;
+        let previous = self
+            .latest
+            .as_ref()
+            .zip(self.points.back())
+            .map(|(s, p)| (s, t.saturating_sub(p.t)));
+        self.archive
+            .record(self.started_ms + t, previous, &snapshot);
         let mut point = Point {
+            gateway: snapshot
+                .gateway_repair
+                .as_ref()
+                .map(|r| [r.repairs, r.failures, u64::from(r.consecutive_failures)]),
+            failover: snapshot.failover,
+            queue: if snapshot.paths.iter().any(|p| p.qos.is_some()) {
+                snapshot
+                    .paths
+                    .iter()
+                    .map(|p| p.qos.as_ref().map(|q| q.queue_delay_us))
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            jitter: snapshot.paths.iter().map(|p| p.jitter_us).collect(),
+            reasons: snapshot
+                .paths
+                .iter()
+                .map(|p| archive::state(p, false))
+                .collect(),
+            switches: previous.map_or(0, |(s, _)| archive::switches(s, &snapshot)),
             t,
             probe_unconfirmed: snapshot
                 .reachability
@@ -422,6 +640,7 @@ impl History {
         };
         if self.points.back().is_some_and(|last| last.t == t) {
             let old = self.points.pop_back().unwrap();
+            point.switches = point.switches.saturating_add(old.switches);
             point.probe_gap_ms = old.probe_gap_ms;
             point.probe_recovered_path = old.probe_recovered_path;
             point.window_resumes = old.window_resumes;
@@ -447,6 +666,8 @@ impl History {
     fn reply(&self, since: Option<u64>) -> Vec<u8> {
         #[derive(Serialize)]
         struct Reply<'a> {
+            devices: &'a Option<lan::Devices>,
+            disk: Option<State>,
             version: &'static str,
             tun: &'a str,
             started_ms: u64,
@@ -457,6 +678,8 @@ impl History {
         let start = since.map_or(0, |t| self.points.partition_point(|p| p.t <= t));
         let elapsed = self.started.elapsed().as_millis() as u64;
         let reply = Reply {
+            devices: &self.devices,
+            disk: self.disk,
             version: env!("CARGO_PKG_VERSION"),
             tun: &self.tun,
             started_ms: self.started_ms,
@@ -474,7 +697,7 @@ mod tests {
     use serde_json::json;
     use std::time::Duration;
 
-    fn sample() -> Snapshot {
+    pub(super) fn sample() -> Snapshot {
         serde_json::from_value(json!({
             "running": true, "authenticated": true, "tun_mtu": 1412, "fast_switches": 1,
             "bulk_path": 0, "realtime_path": 0, "tcp_affinities": ["private"],

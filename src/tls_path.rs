@@ -83,9 +83,13 @@ impl TlsLink {
         identity: Option<&perekat_peer_tls::EmbeddedIdentity>,
     ) -> io::Result<(Self, RingEndpoint)> {
         let connections = usize::from(path.tls.as_ref().and_then(|t| t.connections).unwrap_or(1));
-        let (carrier, ring) = Carrier::start_with_identity(
+        let (carrier, ring) = Carrier::start_pool(
             settings(path, role, overhead)?,
             connections,
+            path.tls
+                .as_ref()
+                .and_then(|t| t.min_connections)
+                .map(usize::from),
             identity.map(|id| id as &dyn perekat_peer_tls::PeerCredentials),
         )?;
         Ok((

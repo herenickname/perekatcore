@@ -31,6 +31,11 @@ def tcp(port):
                     # The generated ClientHello can span several TCP segments.
                     # Closing with unread bytes can reset the connection before
                     # the gateway forwards the origin label to its client.
+                    if port == 5060:
+                        c.settimeout(30)
+                        while c.recv(4096):
+                            c.sendall(label + b" SIP/2.0 200 OK\r\n")
+                        continue
                     if port == 443:
                         with c.makefile("rb") as f:
                             header = f.read(5)
@@ -53,7 +58,7 @@ def dns():
         s.bind(('',5354))
         while True:
             b,a=s.recvfrom(65535);s.sendto(b[:2]+bytes.fromhex('81800001000100000000')+b[12:]+bytes.fromhex('c00c000100010000001e0004')+socket.inet_aton(sys.argv[2]),a)
-for f,p in [(tcp,9000),(tcp,443),(udp,'203.0.114.83')]:threading.Thread(target=f,args=(p,),daemon=True).start()
+for f,p in [(tcp,5060),(tcp,9000),(tcp,443),(udp,'203.0.114.83')]:threading.Thread(target=f,args=(p,),daemon=True).start()
 dns()
 """
 
@@ -136,6 +141,7 @@ def main(binary, work):
                 "127.0.0.1:8787" if node == lab.CLIENT else None,
             )
             if node == lab.CLIENT:
+                data["gateway_repair"] = True
                 data["routing"].update(
                     direct_cidrs=[STATIC + "/32"],
                     direct_domains=["direct.test"],
@@ -335,6 +341,10 @@ print(socket.inet_ntoa(b[-4:]) if b[6:8]!=b'\0\0' else 'NODATA')""",
             assert private not in raw, private
         check("client health, embedded dashboard, incremental history and DNS counters")
 
+        from managed_reload import exercise
+        exercise(binary, paths[lab.CLIENT], cmd, access, dns, HOST, STATIC, SNI)
+        check("reload, rejection, live diagnostics, SIP over a pinned TCP stream")
+
         for port, result in [(1081, "direct"), (1082, "tunnel")]:
             actual = python(
                 lab.CLIENT,
@@ -424,13 +434,6 @@ c=socket.socket(type=socket.SOCK_DGRAM);c.settimeout(4);c.sendto(b,(sys.argv[1],
         check(
             "crash recovery, cached DNS policy and authenticated GRE rebind without server restart"
         )
-        daemons[1].terminate()
-        equal(daemons[1].wait(timeout=10), 0)
-        stopped = cmd(
-            lab.CLIENT, binary, "health", "--config", paths[lab.CLIENT], check=False
-        )
-        equal(stopped.returncode, 1)
-        assert "daemon stopped" in stopped.stderr
         # Exercise both HTTP versions with pinned numeric upstreams.
         for node, alpn, answer in [
             (lab.ISP, "http/1.1", HOST),
@@ -458,13 +461,18 @@ c=socket.socket(type=socket.SOCK_DGRAM);c.settimeout(4);c.sendto(b,(sys.argv[1],
                 },
             )
         paths[lab.CLIENT].write_text(json.dumps(c))
-        daemons[1] = spawn(
-            lab.CLIENT, "client-doh", binary, "--config", paths[lab.CLIENT]
-        )
+        cmd(lab.CLIENT, binary, "reload", "--config", paths[lab.CLIENT])
         wait_ready()
         equal(dns("app.direct.test", 1), HOST)
         equal(dns("private.direct.test", 1, True), SNI)
         check("DoH HTTP/1.1 direct and HTTP/2 tunneled with verified TLS")
+        daemons[1].terminate()
+        equal(daemons[1].wait(timeout=10), 0)
+        stopped = cmd(
+            lab.CLIENT, binary, "health", "--config", paths[lab.CLIENT], check=False
+        )
+        equal(stopped.returncode, 1)
+        assert "daemon stopped" in stopped.stderr
         for p in daemons:
             p.terminate()
         for p in daemons:

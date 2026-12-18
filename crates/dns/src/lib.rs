@@ -750,6 +750,7 @@ enum Client {
     Tcp(TcpStream, SocketAddr),
 }
 struct Job {
+    generation: Arc<State>,
     client: Client,
     accepted: Instant,
 }
@@ -786,13 +787,20 @@ fn handle(job: Job, s: &State) {
     }
 }
 
-fn enqueue(s: &State, tx: &SyncSender<Job>, client: Client, accepted: Instant) -> bool {
+fn enqueue(s: &Arc<State>, tx: &SyncSender<Job>, client: Client, accepted: Instant) -> bool {
     // Only the dispatcher submits jobs. Workers only decrement this count.
     if s.jobs.load(Ordering::Acquire) >= s.config.max_in_flight {
         return false;
     }
     s.jobs.fetch_add(1, Ordering::AcqRel);
-    if tx.try_send(Job { client, accepted }).is_err() {
+    if tx
+        .try_send(Job {
+            generation: s.clone(),
+            client,
+            accepted,
+        })
+        .is_err()
+    {
         s.jobs.fetch_sub(1, Ordering::AcqRel);
         return false;
     }
@@ -800,13 +808,14 @@ fn enqueue(s: &State, tx: &SyncSender<Job>, client: Client, accepted: Instant) -
 }
 
 fn dispatch(
-    s: Arc<State>,
+    live: LiveDns,
+    stop: Arc<AtomicBool>,
     udp: Arc<UdpSocket>,
     tcp: TcpListener,
     tx: SyncSender<Job>,
 ) -> io::Result<()> {
     let mut scratch = vec![0; 65535];
-    while !s.stop.load(Ordering::Acquire) {
+    while !stop.load(Ordering::Acquire) {
         let mut fds = [
             libc::pollfd {
                 fd: udp.as_raw_fd(),
@@ -827,6 +836,7 @@ fn dispatch(
             }
             return Err(e);
         }
+        let s = live.active.read().unwrap();
         if fds[0].revents & libc::POLLIN != 0 {
             match udp.recv_from(&mut scratch) {
                 Ok((n, addr)) if n >= 12 && scratch[2] & 0x80 == 0 && s.allowed(addr.ip()) => {
@@ -896,13 +906,94 @@ fn dispatch(
     Ok(())
 }
 
-pub struct DnsForwarder {
+fn generation(
+    cfg: &DnsConfig,
+    secondary: Option<&DnsConfig>,
+    policy: Option<Arc<dyn DnsPolicy>>,
+    stop: Arc<AtomicBool>,
     addr: SocketAddr,
-    state: Arc<State>,
+) -> io::Result<Arc<State>> {
+    let mut state = State::new(cfg, stop.clone())?;
+    state.policy = policy;
+    if let Some(secondary) = secondary {
+        let mut alt = cfg.clone();
+        alt.upstream = secondary.upstream;
+        alt.mark = secondary.mark;
+        #[cfg(feature = "doh")]
+        {
+            alt.doh = secondary.doh.clone();
+        }
+        alt.interface = secondary.interface.clone();
+        alt.source_ip = secondary.source_ip;
+        alt.cache_ttl_secs = secondary.cache_ttl_secs;
+        state.secondary = Some(Box::new(State::new(&alt, stop)?));
+    }
+    let state = Arc::new(state);
+    for view in std::iter::once(state.as_ref()).chain(state.secondary.as_deref()) {
+        if addr == view.config.upstream {
+            return Err(invalid("DNS listening socket equals upstream"));
+        }
+        if view.config.source_ip.is_some() || view.config.interface.is_some() {
+            drop(view.outbound(Type::DGRAM, Protocol::UDP)?);
+            drop(view.outbound(Type::STREAM, Protocol::TCP)?);
+        }
+    }
+    Ok(state)
+}
+#[derive(Clone)]
+pub struct LiveDns {
+    active: Arc<std::sync::RwLock<Arc<State>>>,
+    addr: SocketAddr,
+}
+impl LiveDns {
+    /// Hold a generation through the last client write. Old responses can
+    /// neither repopulate the new cache nor publish obsolete direct grants.
+    pub fn replace(
+        &self,
+        cfg: &DnsConfig,
+        secondary: Option<&DnsConfig>,
+        commit: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let old = self.active.read().unwrap().clone();
+        let next = generation(
+            cfg,
+            secondary,
+            old.policy.clone(),
+            old.stop.clone(),
+            self.addr,
+        )?;
+        let mut guard = self.active.write().unwrap();
+        if !Arc::ptr_eq(&old, &guard)
+            || old.config.listen != cfg.listen
+            || old.config.max_in_flight != cfg.max_in_flight
+        {
+            return Err(invalid("DNS listener or generation changed"));
+        }
+        // Only dispatch takes the read lock for admission. Workers drain
+        // queued and active jobs against their original state without it.
+        let until = Instant::now() + Duration::from_secs(10);
+        while old.jobs.load(Ordering::Acquire) != 0 {
+            if Instant::now() >= until || old.stop.load(Ordering::Acquire) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        commit()?;
+        *guard = next;
+        Ok(())
+    }
+}
+pub struct DnsForwarder {
+    live: LiveDns,
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
     dispatcher: Option<JoinHandle<io::Result<()>>>,
     workers: Vec<JoinHandle<()>>,
 }
 impl DnsForwarder {
+    pub fn live(&self) -> LiveDns {
+        self.live.clone()
+    }
     pub fn start(cfg: &DnsConfig) -> io::Result<Self> {
         Self::start_inner(cfg, None, None)
     }
@@ -919,50 +1010,31 @@ impl DnsForwarder {
         policy: Option<Arc<dyn DnsPolicy>>,
     ) -> io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
-        let mut state = State::new(cfg, stop.clone())?;
-        state.policy = policy;
-        if let Some(secondary) = secondary {
-            let mut alt = cfg.clone();
-            alt.upstream = secondary.upstream;
-            alt.mark = secondary.mark;
-            #[cfg(feature = "doh")]
-            {
-                alt.doh = secondary.doh.clone();
-            }
-            alt.interface = secondary.interface.clone();
-            alt.source_ip = secondary.source_ip;
-            alt.cache_ttl_secs = secondary.cache_ttl_secs;
-            state.secondary = Some(Box::new(State::new(&alt, stop)?));
-        }
+
         let udp = Arc::new(UdpSocket::bind(cfg.listen)?);
         let addr = udp.local_addr()?;
+        let state = generation(cfg, secondary, policy, stop.clone(), addr)?;
         if addr == cfg.upstream {
             return Err(invalid("DNS listening socket equals upstream"));
         }
         let tcp = TcpListener::bind(addr)?;
         udp.set_nonblocking(true)?;
         tcp.set_nonblocking(true)?;
-        let state = Arc::new(state);
-        for view in std::iter::once(state.as_ref()).chain(state.secondary.as_deref()) {
-            if addr == view.config.upstream {
-                return Err(invalid("DNS listening socket equals upstream"));
-            }
-            if view.config.source_ip.is_some() || view.config.interface.is_some() {
-                drop(view.outbound(Type::DGRAM, Protocol::UDP)?);
-                drop(view.outbound(Type::STREAM, Protocol::TCP)?);
-            }
-        }
+        let live = LiveDns {
+            active: Arc::new(std::sync::RwLock::new(state.clone())),
+            addr,
+        };
         let (tx, rx) = mpsc::sync_channel::<Job>(cfg.max_in_flight);
         let rx = Arc::new(Mutex::new(rx));
         let mut service = Self {
+            live: live.clone(),
             addr,
-            state: state.clone(),
+            stop: stop.clone(),
             dispatcher: None,
             workers: Vec::new(),
         };
         let result = (|| {
             for _ in 0..cfg.max_in_flight {
-                let s = state.clone();
                 let queue = rx.clone();
                 service.workers.push(
                     thread::Builder::new()
@@ -974,6 +1046,7 @@ impl DnsForwarder {
                                 Err(_) => break,
                             };
                             let Ok(job) = job else { break };
+                            let s = job.generation.clone();
                             if !s.stop.load(Ordering::Acquire) {
                                 handle(job, &s);
                             }
@@ -984,7 +1057,7 @@ impl DnsForwarder {
             service.dispatcher = Some(
                 thread::Builder::new()
                     .name("perekat-dns-listener".into())
-                    .spawn(move || dispatch(state, udp, tcp, tx))?,
+                    .spawn(move || dispatch(live, stop, udp, tcp, tx))?,
             );
             Ok::<(), io::Error>(())
         })();
@@ -996,15 +1069,19 @@ impl DnsForwarder {
     }
     /// Read each counter independently without blocking the resolver workers.
     pub fn stats(&self) -> DnsStats {
+        let current = self.live.active.try_read().ok();
+        let Some(active) = current else {
+            return DnsStats::default();
+        };
         DnsStats {
-            udp_overflow: self.state.udp_overflow.load(Ordering::Relaxed),
-            tcp_overflow: self.state.tcp_overflow.load(Ordering::Relaxed),
-            primary: self.state.counters.snapshot(),
-            secondary: self.state.secondary.as_ref().map(|s| s.counters.snapshot()),
+            udp_overflow: active.udp_overflow.load(Ordering::Relaxed),
+            tcp_overflow: active.tcp_overflow.load(Ordering::Relaxed),
+            primary: active.counters.snapshot(),
+            secondary: active.secondary.as_ref().map(|s| s.counters.snapshot()),
         }
     }
     pub fn close(&mut self) -> io::Result<()> {
-        self.state.stop.store(true, Ordering::Release);
+        self.stop.store(true, Ordering::Release);
         let mut result = Ok(());
         if let Some(h) = self.dispatcher.take() {
             result = h
@@ -1019,7 +1096,7 @@ impl DnsForwarder {
         // All workers have dropped their references. A caller may retain the
         // closed forwarder for stats, but it no longer needs connections,
         // runtimes, pending jobs or cache contents.
-        if let Some(state) = Arc::get_mut(&mut self.state) {
+        if let Some(state) = Arc::get_mut(&mut *self.live.active.write().unwrap()) {
             state.finish();
             if let Some(alt) = &mut state.secondary {
                 alt.finish();

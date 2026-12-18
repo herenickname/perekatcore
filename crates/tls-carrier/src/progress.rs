@@ -10,6 +10,12 @@ use std::{
 pub(crate) const INTERVAL: Duration = Duration::from_millis(25);
 // Leave time to reroute before the first Split-TCP stream repair at 400 ms.
 const MIN_WAIT: Duration = Duration::from_millis(300);
+// Rolling retransmission-rate window for ECMP degradation detection.
+const QUALITY_WINDOW: Duration = Duration::from_secs(1);
+const MIN_QUALITY_SEGS: u32 = 12;
+pub(crate) const DEGRADED_RETRANS_PM: u16 = 50;
+const HEALTHY_RETRANS_PM: u16 = 25;
+const ECMP_DEGRADE_HOLD: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Sample {
@@ -19,6 +25,7 @@ pub(super) struct Sample {
     acked: u64,
     retransmits: u8,
     total_retrans: u32,
+    segs_out: Option<u32>,
     window: Option<u32>,
 }
 
@@ -42,6 +49,7 @@ impl Sample {
             return None;
         }
         let has_window = n >= offset_of!(libc::tcp_info, tcpi_snd_wnd) + size_of::<u32>();
+        let has_segs_out = n >= offset_of!(libc::tcp_info, tcpi_segs_out) + size_of::<u32>();
         Some(Self {
             rtt_us: info.tcpi_rtt,
             unacked: info.tcpi_unacked,
@@ -49,6 +57,7 @@ impl Sample {
             acked: info.tcpi_bytes_acked,
             total_retrans: info.tcpi_total_retrans,
             retransmits: info.tcpi_retransmits,
+            segs_out: has_segs_out.then_some(info.tcpi_segs_out),
             window: has_window.then_some(info.tcpi_snd_wnd),
         })
     }
@@ -59,6 +68,12 @@ pub(super) struct Watch {
     last: Option<(Instant, Sample)>,
     pending: Option<Instant>,
     retransmitted: bool,
+    q_at: Option<Instant>,
+    q_acked: u64,
+    q_segs_out: u32,
+    q_retrans: u32,
+    ewma_retrans_pm: u16,
+    degraded_since: Option<Instant>,
 }
 
 pub(super) struct Observation {
@@ -66,10 +81,63 @@ pub(super) struct Observation {
     pub wait: Duration,
     pub delayed_since: Option<Instant>,
     pub stalled: bool,
+    pub retrans_per_mille: u16,
+    pub score_us: u32,
+    pub ecmp_degraded: bool,
 }
 
 impl Watch {
+    fn update_quality(&mut self, now: Instant, sample: Sample) {
+        let Some(prev_at) = self.q_at else {
+            self.q_at = Some(now);
+            self.q_acked = sample.acked;
+            self.q_segs_out = sample.segs_out.unwrap_or(0);
+            self.q_retrans = sample.total_retrans;
+            return;
+        };
+        if now.saturating_duration_since(prev_at) < QUALITY_WINDOW {
+            return;
+        }
+        let d_retrans = sample.total_retrans.saturating_sub(self.q_retrans);
+        let d_segs = match sample.segs_out {
+            Some(segs) => segs.saturating_sub(self.q_segs_out),
+            None => (sample.acked.saturating_sub(self.q_acked) / 1200)
+                .min(u64::from(u32::MAX)) as u32,
+        };
+        self.q_at = Some(now);
+        self.q_acked = sample.acked;
+        self.q_segs_out = sample.segs_out.unwrap_or(0);
+        self.q_retrans = sample.total_retrans;
+
+        if d_segs < MIN_QUALITY_SEGS {
+            self.ewma_retrans_pm = self.ewma_retrans_pm * 3 / 4;
+            if self.ewma_retrans_pm < 5 {
+                self.ewma_retrans_pm = 0;
+            }
+        } else {
+            let rate = ((u64::from(d_retrans) * 1000) / u64::from(d_segs)).min(1000) as u16;
+            if rate == 0 {
+                self.ewma_retrans_pm /= 2;
+                if self.ewma_retrans_pm < 5 {
+                    self.ewma_retrans_pm = 0;
+                }
+            } else if self.ewma_retrans_pm == 0 {
+                self.ewma_retrans_pm = rate;
+            } else {
+                self.ewma_retrans_pm =
+                    ((u32::from(self.ewma_retrans_pm) * 2 + u32::from(rate)) / 3) as u16;
+            }
+        }
+
+        if self.ewma_retrans_pm >= DEGRADED_RETRANS_PM {
+            self.degraded_since.get_or_insert(now);
+        } else if self.ewma_retrans_pm < HEALTHY_RETRANS_PM {
+            self.degraded_since = None;
+        }
+    }
+
     pub fn observe(&mut self, now: Instant, sample: Sample) -> Observation {
+        self.update_quality(now, sample);
         let prev = self.last.replace((now, sample));
         let recent = prev.filter(|(at, _)| now.saturating_duration_since(*at) < MIN_WAIT / 2);
         let advanced = recent.is_some_and(|(_, p)| sample.acked > p.acked);
@@ -96,6 +164,14 @@ impl Watch {
         let rtt = Duration::from_micros(u64::from(sample.rtt_us));
         let defer_after = Duration::from_millis(200).max(3 * rtt);
         let threshold = MIN_WAIT.max(4 * rtt);
+        let wait_us = (wait.as_micros().min(u128::from(u32::MAX))) as u32;
+        let score_us = sample
+            .rtt_us
+            .saturating_add(u32::from(self.ewma_retrans_pm).saturating_mul(250))
+            .saturating_add(wait_us);
+        let ecmp_degraded = self
+            .degraded_since
+            .is_some_and(|at| now.saturating_duration_since(at) >= ECMP_DEGRADE_HOLD);
         Observation {
             advanced,
             wait,
@@ -103,6 +179,9 @@ impl Watch {
                 .pending
                 .filter(|_| wait >= defer_after && sample.window.is_some()),
             stalled: wait >= threshold && (self.retransmitted || queued) && sample.window.is_some(),
+            retrans_per_mille: self.ewma_retrans_pm,
+            score_us,
+            ecmp_degraded,
         }
     }
 }
@@ -208,5 +287,50 @@ mod tests {
             assert!(!after_gap.stalled);
             assert_eq!(after_gap.wait, Duration::ZERO);
         }
+    }
+
+    #[test]
+    fn sustained_high_retrans_flags_ecmp_degraded_and_recovers_when_clean() {
+        let mut watch = Watch::default();
+        let mut now = Instant::now();
+        let mut s = Sample {
+            rtt_us: 55_000,
+            acked: 0,
+            total_retrans: 0,
+            segs_out: Some(0),
+            window: Some(65535),
+            ..Sample::default()
+        };
+        watch.observe(now, s);
+
+        // 12% retransmissions for 7 seconds (does NOT stall, just degrades throughput).
+        let mut saw_degraded = false;
+        for sec in 1..=8 {
+            now += Duration::from_secs(1);
+            s.acked += 120_000;
+            s.segs_out = Some(sec * 100);
+            s.total_retrans += 12;
+            let obs = watch.observe(now, s);
+            assert!(!obs.stalled);
+            assert!(obs.retrans_per_mille >= 100);
+            if sec >= 7 {
+                assert!(obs.ecmp_degraded);
+                saw_degraded = true;
+            }
+        }
+        assert!(saw_degraded);
+
+        // Clean traffic decays retrans rate back to 0 and clears ecmp_degraded.
+        for _ in 0..8 {
+            now += Duration::from_secs(1);
+            s.acked += 120_000;
+            s.segs_out = s.segs_out.map(|v| v + 100);
+            let obs = watch.observe(now, s);
+            if obs.retrans_per_mille < HEALTHY_RETRANS_PM {
+                assert!(!obs.ecmp_degraded);
+            }
+        }
+        let final_obs = watch.observe(now + Duration::from_secs(1), s);
+        assert!(!final_obs.ecmp_degraded);
     }
 }

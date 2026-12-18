@@ -144,6 +144,7 @@ struct PendingWrite {
 
 #[derive(Clone, Copy, PartialEq)]
 enum End {
+    Park,
     Stopped,
     Io,
     Auth,
@@ -323,6 +324,18 @@ pub(super) fn run(
     };
     let mut backoff = FIRST_RETRY;
     loop {
+        if let Some((idx, pool, _)) = &w.pool {
+            if pool
+                .adaptive
+                .as_ref()
+                .is_some_and(|a| *idx >= a.enabled.load(Ordering::Acquire))
+            {
+                if w.delay(Duration::from_millis(100)).is_err() {
+                    break;
+                }
+                continue;
+            }
+        }
         let attempt_started = Instant::now();
         let tcp = if let Some(l) = &listener {
             w.accept(l)
@@ -371,11 +384,15 @@ pub(super) fn run(
                     s.rx_idle_disconnects += 1;
                 }
                 End::Protocol => s.protocol_errors += 1,
-                End::Stopped => {}
+                End::Stopped | End::Park => {}
             }
         });
         if reason == End::Stopped {
             break;
+        }
+        if reason == End::Park {
+            backoff = FIRST_RETRY;
+            continue;
         }
         if is_client {
             if before != generation {
@@ -757,14 +774,19 @@ impl Worker {
         watch: &mut crate::progress::Watch,
         now: Instant,
         last_rx: Instant,
+        ecmp_retire_at: &mut Option<Instant>,
     ) -> Result<()> {
         let Some(sample) = crate::progress::Sample::read(tcp) else {
             *watch = Default::default();
             if let Some((idx, pool, _)) = &self.pool {
-                pool.resume(*idx);
+                pool.update_quality(*idx, 0, 0);
+                if ecmp_retire_at.is_none() {
+                    pool.resume(*idx);
+                }
             }
             self.stat(|s| {
                 s.socket.rtt_us = None;
+                s.socket.retrans_per_mille = None;
                 s.socket.unacked = None;
                 s.socket.not_sent_bytes = None;
                 s.socket.deferred = false;
@@ -773,9 +795,21 @@ impl Worker {
             return Ok(());
         };
         let obs = watch.observe(now, sample);
+        if let Some((idx, pool, _)) = &self.pool {
+            pool.update_quality(*idx, obs.retrans_per_mille, obs.score_us);
+            if ecmp_retire_at.is_none()
+                && obs.ecmp_degraded
+                && pool.reserve_ecmp_rotation(*idx, now)
+            {
+                *ecmp_retire_at = Some(now + Duration::from_millis(500));
+            }
+        }
         let deferred = self.pool.as_ref().is_some_and(|(idx, pool, _)| {
             if obs.advanced {
                 pool.acknowledged(*idx, now);
+            }
+            if ecmp_retire_at.is_some() {
+                return true;
             }
             if let Some(since) = obs.delayed_since {
                 pool.defer_if_alternate(*idx, since, now, obs.stalled)
@@ -792,10 +826,11 @@ impl Worker {
                 .pool
                 .as_ref()
                 .is_some_and(|(idx, pool, _)| pool.reserve_recovery_slot(*idx, now));
-        let retire = (deferred && obs.stalled) || outage;
+        let retire = (deferred && obs.stalled && ecmp_retire_at.is_none()) || outage;
         self.stat(|s| {
             let slot = &mut s.socket;
             slot.rtt_us = (sample.rtt_us != 0).then_some(sample.rtt_us);
+            slot.retrans_per_mille = Some(obs.retrans_per_mille);
             slot.unacked = Some(sample.unacked);
             slot.not_sent_bytes = Some(sample.not_sent);
             slot.deferred = deferred;
@@ -821,6 +856,7 @@ impl Worker {
     ) -> Result<()> {
         let start = Instant::now();
         let mut last = start;
+        let mut last_tx = start;
         let mut last_rx = start;
         let listen = matches!(self.cfg.mode, Mode::Listen { .. });
         let mut verified = false;
@@ -828,7 +864,8 @@ impl Worker {
         let mut ready_n = 0;
         let mut generation = 0;
         #[cfg(target_os = "linux")]
-        let (mut watch, mut next_sample) = (crate::progress::Watch::default(), start);
+        let (mut watch, mut next_sample, mut ecmp_retire_at) =
+            (crate::progress::Watch::default(), start, None::<Instant>);
         let mut frame = Decoder::new(self.cfg.max_record);
         let mut batch = Vec::with_capacity(TLS_FRAGMENT.max(self.cfg.max_record + 2));
         let (mut net, mut local_ready) = (libc::POLLOUT, false);
@@ -910,12 +947,59 @@ impl Worker {
             if generation != 0 {
                 #[cfg(target_os = "linux")]
                 if now >= next_sample {
-                    self.sample_tcp(tcp, &mut watch, now, last_rx)?;
+                    self.sample_tcp(tcp, &mut watch, now, last_rx, &mut ecmp_retire_at)?;
                     next_sample = now + crate::progress::INTERVAL;
+                    if let Some(deadline) = ecmp_retire_at {
+                        let drained = tx.is_none()
+                            && !conn.wants_write()
+                            && self.ring_staged.is_empty()
+                            && self.ring.rx_depth() == 0;
+                        if drained || now >= deadline {
+                            self.stat(|s| s.socket.ecmp_rotations += 1);
+                            return Err(End::Io);
+                        }
+                    }
+                    if let Some((idx, pool, _)) = &self.pool {
+                        if let Some(a) = &pool.adaptive {
+                            let s = self.status.lock().unwrap();
+                            let socket = &s.socket;
+                            let delayed = socket.ack_wait_ms.is_some_and(|ms| ms >= 150)
+                                || socket.rtt_us.is_some_and(|us| us >= 200_000)
+                                || socket
+                                    .retrans_per_mille
+                                    .is_some_and(|r| r >= crate::progress::DEGRADED_RETRANS_PM);
+                            let clear =
+                                socket.unacked == Some(0) && socket.not_sent_bytes == Some(0);
+                            drop(s);
+                            a.sample(pool, *idx, now, delayed);
+                            let flushed = clear
+                                && tx.is_none()
+                                && !conn.wants_write()
+                                && self.ring_staged.is_empty();
+                            if flushed {
+                                a.cleared(*idx, || self.ring.rx_depth() == 0);
+                            }
+                            if flushed
+                                && net == 0
+                                && !again
+                                && frame.since.is_none()
+                                && now.duration_since(last_tx) >= Duration::from_millis(50)
+                                && now.duration_since(last_rx) >= Duration::from_millis(50)
+                                && a.retire(pool, *idx, || self.ring.rx_depth() == 0)
+                            {
+                                return Err(End::Park);
+                            }
+                        }
+                    }
                 }
                 for i in 0..BATCH {
                     match frame.read(conn)? {
                         Some(n) => {
+                            if let Some(a) =
+                                self.pool.as_ref().and_then(|(_, p, _)| p.adaptive.as_ref())
+                            {
+                                a.received(n);
+                            }
                             let ok = self.ring.send(generation, &frame.buf[8..8 + n]).is_ok();
                             if ok {
                                 self.stat(|s| {
@@ -982,6 +1066,7 @@ impl Worker {
                             since: now,
                         });
                         last = now;
+                        last_tx = now;
                         self.flush(conn, tcp, tx)?;
                     }
                 }

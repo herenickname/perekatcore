@@ -11,6 +11,9 @@
 mod fallback_tests;
 mod fast_health;
 mod multipath_health;
+mod wan;
+#[cfg(test)]
+mod wan_tests;
 use fast_health::FastHealth;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -363,12 +366,27 @@ impl Path {
         if !recent(self.floor_at, now, c.health_ttl) || self.floor_at.is_none_or(|f| f < pr.sent) {
             return;
         }
+        // Under random packet loss (measured on floor probes or external quality
+        // telemetry), two consecutive large-probe timeouts happen routinely even
+        // when the path MTU is completely intact. Require proportionally more
+        // consecutive misses before lowering MTU while preserving immediate
+        // collapse on clean paths (loss < 3%) and immediate EMSGSIZE response.
+        let observed_loss = self
+            .probe_loss
+            .max(self.quality_now(now, c).map_or(0, |q| q.loss));
+        let required_misses: u8 = if observed_loss >= 100 {
+            6
+        } else if observed_loss >= 30 {
+            4
+        } else {
+            2
+        };
         if pr.size > self.confirmed && pr.size <= self.high {
             let misses = match self.failed_size {
-                Some((size, n)) if size == pr.size => n + 1,
+                Some((size, n)) if size == pr.size => n.saturating_add(1),
                 _ => 1,
             };
-            if misses < 2 {
+            if misses < required_misses {
                 self.failed_size = Some((pr.size, misses));
                 return;
             }
@@ -376,8 +394,8 @@ impl Path {
             self.failed_size = None;
             self.retry_ceiling = now.checked_add(c.health_ttl.saturating_mul(4));
         } else if pr.size == self.confirmed && self.proved_at.is_some_and(|a| a <= pr.sent) {
-            self.max_failures += 1;
-            if self.max_failures < 2 {
+            self.max_failures = self.max_failures.saturating_add(1);
+            if self.max_failures < required_misses {
                 return;
             }
             if let Some(next) = self.key.epoch.checked_add(1) {
@@ -410,6 +428,7 @@ struct Selection {
 
 #[derive(Debug)]
 pub struct Policy {
+    wan: BTreeMap<PathId, u16>,
     cfg: Config,
     generation: u64,
     paths: BTreeMap<PathId, Path>,
@@ -422,6 +441,10 @@ pub struct Policy {
 }
 
 impl Policy {
+    pub fn set_roaming(&mut self, fast: bool, shared: bool) {
+        self.cfg.fast_realtime = fast;
+        self.cfg.shared_fast_path = shared;
+    }
     pub fn new(config: Config, generation: u64) -> Result<Self, PolicyError> {
         if generation == 0
             || config.floor_outer_l3 <= config.overhead
@@ -434,6 +457,7 @@ impl Policy {
             cfg: config,
             generation,
             paths: BTreeMap::new(),
+            wan: BTreeMap::new(),
             ordered_paths: 0,
             bulk: Selection::default(),
             realtime: Selection::default(),
@@ -482,6 +506,18 @@ impl Policy {
         self.ordered_paths += usize::from(delivery == Delivery::OrderedStream);
         Ok(key)
     }
+    /// Update a path's dynamic outer wire overhead in place (e.g. toggling GRE
+    /// ECMP steering's 20-byte synthetic inner IPv4 header) without disrupting
+    /// the path epoch, confirmed outer L3 MTU, or RTT telemetry.
+    pub fn set_overhead(&mut self, key: PathKey, overhead: u16) -> Result<(), PolicyError> {
+        if overhead == 0 || overhead >= self.cfg.floor_outer_l3 {
+            return Err(PolicyError::InvalidSize);
+        }
+        let p = self.get_mut(key)?;
+        p.overhead = overhead;
+        Ok(())
+    }
+
     pub fn key(&self, id: PathId) -> Option<PathKey> {
         self.paths.get(&id).map(|p| p.key)
     }
@@ -732,6 +768,9 @@ impl Policy {
         outer_l3: u16,
         now: Instant,
     ) -> Result<PathKey, PolicyError> {
+        if !self.wan.is_empty() {
+            return Err(PolicyError::UnknownToken);
+        }
         let c = self.cfg.clone();
         let p = self
             .paths
@@ -828,6 +867,11 @@ impl Policy {
             return true;
         }
         false
+    }
+
+    /// Read immediately after a matched same-path probe acknowledgement.
+    pub fn last_rtt_us(&self, key: PathKey) -> Option<u64> {
+        self.paths.get(&key.id).filter(|p| p.key == key)?.last_rtt
     }
 
     pub fn path_stats(&self, key: PathKey, now: Instant) -> Option<PathStats> {
@@ -1017,6 +1061,9 @@ impl Policy {
     }
 
     pub fn select(&mut self, class: TrafficClass, now: Instant) -> Option<Route> {
+        if !self.wan.is_empty() {
+            return self.select_wan(class, now);
+        }
         let class = if self.cfg.shared_fast_path {
             TrafficClass::Bulk
         } else {

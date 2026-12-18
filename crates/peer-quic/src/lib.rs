@@ -54,6 +54,21 @@ pub fn validate_server_name(name: &str) -> io::Result<()> {
     }
 }
 
+/// Build a fresh `EndpointConfig` matching Perekat's QUIC v1 parameters so a
+/// client can bind new ephemeral UDP sockets during make-before-break rotation.
+pub fn endpoint_config(bind: SocketAddr, outer_mtu: u16) -> io::Result<EndpointConfig> {
+    let overhead = if bind.is_ipv4() { 28 } else { 48 };
+    let payload = outer_mtu
+        .checked_sub(overhead)
+        .filter(|x| *x >= 1200)
+        .ok_or_else(|| invalid("QUIC v1 requires an outer UDP payload of at least 1200 bytes"))?;
+    let mut endpoint = EndpointConfig::default();
+    endpoint.supported_versions(vec![1]);
+    endpoint.cid_generator(|| Box::new(ShortCidGenerator));
+    endpoint.max_udp_payload_size(payload).map_err(invalid)?;
+    Ok(endpoint)
+}
+
 fn settings(
     bind: SocketAddr,
     outer_mtu: u16,

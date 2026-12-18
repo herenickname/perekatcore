@@ -9,6 +9,11 @@ mod config;
 #[cfg(target_os = "linux")]
 mod dashboard;
 #[cfg(any(target_os = "linux", test))]
+mod destination_mtu;
+mod diagnostics;
+#[cfg(any(target_os = "linux", test))]
+mod ecmp;
+#[cfg(any(target_os = "linux", test))]
 mod edge6;
 #[cfg(any(target_os = "linux", test))]
 mod fec;
@@ -18,8 +23,12 @@ mod fec_budget;
 mod fec_gate;
 #[cfg(any(target_os = "linux", test))]
 mod fq;
+#[cfg(target_os = "linux")]
+mod gateway_repair;
 #[cfg(any(target_os = "linux", test))]
 mod health_send;
+#[cfg(any(target_os = "linux", test))]
+mod hedge;
 #[cfg(any(test, target_os = "linux"))]
 mod migration;
 mod packet;
@@ -29,8 +38,11 @@ mod pressure;
 mod probe_repair;
 #[cfg(target_os = "linux")]
 mod proxy;
+mod qos;
 #[cfg(target_os = "linux")]
 mod quic_path;
+#[cfg(any(target_os = "linux", test))]
+mod quic_ecmp;
 #[cfg(target_os = "linux")]
 mod quic_queue;
 #[cfg(target_os = "linux")]
@@ -111,10 +123,60 @@ fn keygen(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn validate_runtime(config: &mut Config) -> Result<Identity> {
+    #[cfg(target_os = "linux")]
+    config.resolve_path_interfaces()?;
+    for dns in config
+        .dns
+        .iter()
+        .chain(config.routing.iter().filter_map(|r| r.direct_dns.as_ref()))
+    {
+        dns.check_upstream()?;
+    }
+    let own = config.local_identity()?;
+    check_profile(config, &own)?;
+    if let Some(b) = &config.failover {
+        let (backup, _) = b.credentials(config, &own)?;
+        config.swap_profile();
+        let checked = check_profile(config, &backup);
+        config.swap_profile();
+        checked?;
+    }
+    Ok(own)
+}
+
+fn check_profile(config: &Config, own: &Identity) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    for path in &config.paths {
+        match path.transport {
+            config::Transport::Tls => {
+                let settings = tls_path::settings(path, config.role, config.overhead())?;
+                if let Some(id) = config.embedded_tls() {
+                    settings.validate_with_identity(id)?;
+                } else {
+                    settings.validate()?;
+                }
+            }
+            config::Transport::Quic => {
+                quic_path::validate(path, config.role, config.embedded_tls())?
+            }
+            _ => {}
+        }
+    }
+    for path in config
+        .paths
+        .iter()
+        .filter(|p| p.transport == config::Transport::Gre)
+    {
+        config.gre_secret(path, own)?;
+    }
+    Ok(())
+}
+
 fn command() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.as_slice() == ["--help"] || args.as_slice() == ["-h"] {
-        println!("perekatd --config FILE\n{}\n{}\nperekatd keygen --out FILE\nperekatd public-key --private FILE\nperekatd check-config --config FILE\nperekatd run --config FILE", setup::USAGE, status::USAGE);
+        println!("perekatd --config FILE\n{}\n{}\nperekatd keygen --out FILE\nperekatd public-key --private FILE\nperekatd check-config --config FILE\nperekatd reload --config FILE\nperekatd run --config FILE\n{}", setup::USAGE, status::USAGE,diagnostics::USAGE);
         return Ok(());
     }
     if args.as_slice() == ["--version"] {
@@ -126,6 +188,9 @@ fn command() -> Result<()> {
     }
     if args.first().is_some_and(|s| s == "health") {
         return status::health(&args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "explain") {
+        return diagnostics::command(&args[1..]);
     }
     let (cmd, flag, path) = match args.as_slice() {
         [flag, path] if flag == "--config" => ("run", flag.as_str(), path),
@@ -142,43 +207,12 @@ fn command() -> Result<()> {
         }
         ("check-config", "--config") => {
             let mut config = Config::load(Path::new(path))?;
-            #[cfg(target_os = "linux")]
-            config.resolve_path_interfaces()?;
-            for dns in config
-                .dns
-                .iter()
-                .chain(config.routing.iter().filter_map(|r| r.direct_dns.as_ref()))
-            {
-                dns.check_upstream()?;
-            }
-            let own = config.local_identity()?;
-            #[cfg(target_os = "linux")]
-            for path in &config.paths {
-                match path.transport {
-                    config::Transport::Tls => {
-                        let settings = tls_path::settings(path, config.role, config.overhead())?;
-                        if let Some(id) = config.embedded_tls() {
-                            settings.validate_with_identity(id)?;
-                        } else {
-                            settings.validate()?;
-                        }
-                    }
-                    config::Transport::Quic => {
-                        quic_path::validate(path, config.role, config.embedded_tls())?
-                    }
-                    _ => {}
-                }
-            }
-            for path in config
-                .paths
-                .iter()
-                .filter(|p| p.transport == config::Transport::Gre)
-            {
-                config.gre_secret(path, &own)?;
-            }
+            validate_runtime(&mut config)?;
             println!("configuration valid");
             Ok(())
         }
+        #[cfg(target_os = "linux")]
+        ("reload", "--config") => runtime::reload::request(Path::new(path)),
         ("run", "--config") => {
             let cfg = Config::load(Path::new(path))?;
             let own = cfg.local_identity()?;

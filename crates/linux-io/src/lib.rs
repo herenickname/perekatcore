@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 /// 0-byte outer GRE header protection (`ring::aead::quic::HeaderProtectionKey`).
 pub const GRE_ENVELOPE_OVERHEAD: usize = 0;
 
+pub mod gre_lane;
+pub use gre_lane::GRE_LANE_OVERHEAD;
+
 #[cfg(any(target_os = "linux", test))]
 mod gre_seal;
 
@@ -147,6 +150,33 @@ impl Tun {
                 .read_once(&self.file, buffer, self.mtu, plain_limit);
         }
         read_ipv4(&self.file, buffer, plain_limit).map(Some)
+    }
+    /// Plain queues only. Bound each call to one record, including invalid input.
+    pub fn read_dual(&self, buffer: &mut [u8]) -> io::Result<Option<usize>> {
+        if self.gso.is_some() || buffer.len() <= usize::from(self.mtu) {
+            return Err(invalid(
+                "dual TUN requires plain queue and truncation headroom",
+            ));
+        }
+        let n = retry(|| (&self.file).read(buffer))?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok((n <= usize::from(self.mtu)).then_some(n))
+    }
+    pub fn write_ipv6(&self, p: &[u8]) -> io::Result<()> {
+        if self.gso.is_some()
+            || p.len() < 40
+            || p[0] >> 4 != 6
+            || p.len() != 40 + usize::from(u16::from_be_bytes([p[4], p[5]]))
+        {
+            return Err(invalid("invalid plain IPv6 packet"));
+        }
+        if packet_write_status(retry(|| (&self.file).write(p))?, p.len())? {
+            Ok(())
+        } else {
+            Err(short_tun_write())
+        }
     }
     pub fn gso_pending(&mut self) -> bool {
         self.gso

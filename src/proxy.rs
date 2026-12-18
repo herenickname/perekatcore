@@ -52,7 +52,12 @@ impl Egress {
     }
 }
 
-pub async fn direct_tls(stream: &TcpStream, policy: &Policy) -> bool {
+pub async fn direct_tls(
+    stream: &TcpStream,
+    policy: &Policy,
+    client: std::net::Ipv4Addr,
+    ip: std::net::Ipv4Addr,
+) -> bool {
     // Peek so a tunneled stream still receives the original handshake bytes.
     let probe = async {
         let mut buf = vec![0u8; 32768];
@@ -71,7 +76,7 @@ pub async fn direct_tls(stream: &TcpStream, policy: &Policy) -> bool {
                     return hello
                         .client_hello()
                         .server_name()
-                        .map(|name| policy.direct_name(name));
+                        .map(|name| policy.direct_sni(client, ip, name));
                 }
             }
             if n == buf.len() {

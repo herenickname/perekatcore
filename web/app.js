@@ -13,7 +13,7 @@ const dot = color => `<span class="dot ${color}"></span>`;
 const up = p => p && p.transport_ready && !p.link_down && p.inner_mtu != null;
 const awaitingProbe = () => data?.latest.reachability?.state === 'unconfirmed';
 const socketUp = socket => socket.online && !socket.stalled && !socket.deferred;
-const partialPool = p => p.tls?.sockets?.some(socketUp) && !p.tls.sockets.every(socketUp);
+const partialPool = p => p.tls?.sockets?.some(socketUp) && p.tls.sockets.some(s => !s.sleeping && !s.draining && !socketUp(s));
 const pathColor = p => !up(p) ? 'bad' : awaitingProbe() || partialPool(p) ? 'warn' : 'good';
 const poolCount = sockets => `${sockets.filter(socketUp).length} из ${sockets.length}`;
 let data, samples = [], page = 'overview', selected = -1;
@@ -173,20 +173,96 @@ function drawNetwork(paths) {
   });
 }
 
+const intervals = {60: ['hour', 10000], 1440: ['day', 180000], 10080: ['week', 900000]};
+let archive;
+const historyPoints = () => range <= 15 ? samples :
+  archive?.range === range && archive.start === data.started_ms ? archive.points : [];
+const intervalLabel = () => ({60:'1 час', 1440:'сутки', 10080:'7 дней'})[range] || range + ' мин';
+function bucket(b, start) {
+  const avg = ([sum, n]) => n ? sum / n : null;
+  return {...b, t:b.end - start, channels:b.paths,
+    paths:b.paths.map(p => [0, 0, avg(p.rtt), avg(p.loss), !!p.state[0]]),
+    queue:b.paths.map(p => p.qos_delay ? avg(p.qos_delay) : null),
+    jitter:b.paths.map(p => avg(p.jitter))};
+}
+
+function gatewaySummary(list, start) {
+  const {gateway_repair: g, destination_mtu: m} = data.latest;
+  const total = key => list.reduce((n, p) => n + (p.t >= start ? p[key] || 0 : 0), 0);
+  return (g ? (range > 15 ?
+    `<p>Шлюз за период · восстановлений ${total('repairs')} · ошибок ${total('repair_failures')}</p>` :
+    `<p>Шлюз с запуска · восстановлений ${g.repairs} · ошибок ${g.failures} · конфликтов ${g.conflicts}</p>`) : '') +
+    (m ? `<p>PMTU сейчас · записей ${m.entries} · принято ${m.accepted} · отклонено ${m.rejected}</p>` : '');
+}
+
+function quality(list, start) {
+  const labels = ['В работе', 'Нет связи', 'Транспорт недоступен', 'Нет MTU', 'Нет ответа на общие пробы'];
+  const rows = data.latest.paths.map((path, i) => {
+    if (selected >= 0 && selected !== i) return '';
+    const totals = labels.map(() => 0);
+    list.forEach((p, j) => {
+      if (p.t <= start) return;
+      if (p.channels) {
+        p.channels[i].state.forEach((n, k) => totals[k] += n);
+      } else if (j && p.t - list[j-1].t <= 3000) {
+        const a = list[j-1];
+        totals[a.reasons[i] || (a.probe_unconfirmed ? 4 : 0)] += p.t - Math.max(start, a.t);
+      }
+    });
+    const observed = totals.reduce((a,b) => a+b);
+    const known = observed - totals[4];
+    const share = known ? fmt(totals[0] * 100 / known) + ' %' : '—';
+    const details = totals.map((v,k) => v && k ? labels[k] + ' ' + probeDuration(v) : '').filter(Boolean);
+    details.push('Нет данных ' + probeDuration(Math.max(0, range * 60000 - observed)));
+    return `<p><b>${esc(path.name)} · доступность ${share}</b> · ${details.join(' · ')}</p>`;
+  });
+  const count = list.reduce((n,p) => n + (p.t >= start ? p.switches : 0), 0);
+  const gaps = list.filter(p => p.t >= start && p.probe_gap_ms);
+  const gapCount = gaps.reduce((sum,p) => sum + (p.probe_gaps || 1),0);
+  const gapTime = gaps.reduce((sum,p) => sum + p.probe_gap_ms,0);
+  let servers = '';
+  if (data.latest.failover && range > 15 && list.length) {
+    const total = key => list.reduce((n,p) => n + (p.t >= start ? p[key] || 0 : 0), 0);
+    servers = `<p>Смена VPS · ${total('server_switches')} · Таймауты проверки · ${total('server_timeouts')}
+      · Выбран резерв · ${probeDuration(total('backup_ms'))}
+      · Оба недоступны · ${probeDuration(total('unavailable_ms'))}</p>`;
+  }
+  $('quality').innerHTML = `<b>Переключения · ${count}</b> · штрихи на графике` +
+    (range > 15 ? ' · средние за ' + durationLabel(intervals[range][1]) : '') +
+    (gapCount ? `<p>Перерывы общих проб · ${gapCount} · зафиксировано ${probeDuration(gapTime)}</p>` : '') +
+    servers + gatewaySummary(list, start) + rows.join('') +
+    (data.disk === 'failed' ? '<p>История на диске недоступна</p>' : '');
+}
+const durationLabel = t => t < 60000 ? probeDuration(t) : duration(t);
+
+function devices(d) {
+  $('lan').hidden = !d;
+  if (!d) return;
+  const rows = Object.entries(d.rows).map(([id, values]) =>
+    `<div><b>Устройство ${esc(id)}</b>${['Напрямую','Туннель'].map((label,i) =>
+      `<span>${label} ↑ ${size(values[2*i]).join(' ')} ↓ ${size(values[2*i+1]).join(' ')}</span>`).join('')}</div>`);
+  $('lan').innerHTML = '<h2>Трафик LAN · только IPv4</h2>' + (!d.available ? 'Счётчики недоступны' :
+    (d.full ? '<p>Достигнут лимит, данные могут быть неполными</p>' : '') + (rows.join('') || 'Нет трафика'));
+}
+
 function availability(i) {
   const slots = 50;
   const windows = Array(slots).fill(null), span = range * 60000;
-  for (const point of samples) {
+  for (const point of historyPoints()) {
     const j = slots - 1 - Math.floor((last().t - point.t) * slots / span);
     if (j < 0 || windows[j] === false) continue;
-    if (!point.paths[i][4]) windows[j] = false;
+    const states = point.channels?.[i].state;
+    if (states?.slice(1,4).some(Boolean)) windows[j] = false;
+    else if (states?.[4]) windows[j] = 'pending';
+    else if (states && !states[0]) continue;
+    else if (!point.paths[i][4]) windows[j] = false;
     else if (point.probe_unconfirmed) windows[j] = 'pending';
     else if (windows[j] == null) windows[j] = true;
   }
   const bars = windows.map((v, j) => `<rect x="${j*4}" width="2.6" height="20" rx=".8"
     fill="${v == null ? '#252932' : v === 'pending' ? 'var(--amber)' : v ? '#5cba9a' : '#e9878a'}"/>`);
   return `<svg class="timeline" viewBox="0 0 200 20" preserveAspectRatio="none" role="img"
-    aria-label="Доступность за ${range} мин"><title>Красная полоса — канал был недоступен. Жёлтая — нет ответов на пробы. Серая — нет данных.</title>${bars.join('')}</svg>`;
+    aria-label="Доступность за ${intervalLabel()}"><title>Красная полоса — канал был недоступен. Жёлтая — нет ответов на пробы. Серая — нет данных.</title>${bars.join('')}</svg>`;
 }
 
 function renderRows(paths) {
@@ -196,7 +272,7 @@ function renderRows(paths) {
       <span></span><span>RTT</span><span>Потери</span><span>Приём</span><span>Передача</span></div>` +
       paths.map(p => `<a href="#path-${p.id}" class="path-row"></a>`).join('');
   }
-  $('path-list').querySelector('.heading > :nth-child(3)').textContent = `Связь за ${range} мин`;
+  $('path-list').querySelector('.heading > :nth-child(3)').textContent = `Связь за ${intervalLabel()}`;
   $('path-list').querySelectorAll('a').forEach((row, i) => {
     const p = paths[i], [rx, tx] = rate(samples.at(-2), last(), i);
     const cell = (label, text) => `<span><small class="mobile-label">${label}</small>${text}</span>`;
@@ -235,6 +311,11 @@ function renderPath(s) {
     ${s.split_tcp && p.split_rx_bytes != null ?
       metric('Split-TCP · принято', ...size(p.split_rx_bytes), 'rx') +
       metric('Split-TCP · передано', ...size(p.split_tx_bytes), 'tx') : ''}
+    ${p.wan_cost_ms != null ? metric('Стоимость WAN', p.wan_cost_ms, 'мс') : ''}
+    ${p.qos ? metric('Лимит QoS', p.qos.rate_kbps, 'кбит/с') +
+      metric('Задержка очереди', ms(p.qos.queue_delay_us), 'мс') +
+      metric('Отброшено QoS', p.qos.drops) : ''}
+    ${p.tls?.target_connections != null ? metric('Цель пула TLS', p.tls.target_connections) : ''}
     ${p.rebinds ? metric('Смены WAN', integer.format(p.rebinds)) : ''}</div>
     ${p.transport === 'tls' && p.tls ? renderSockets(p.tls.sockets) + renderConnects(p.tls) : ''}`;
 }
@@ -244,8 +325,8 @@ function renderSockets(sockets) {
   const cell = (label, text) => `<div><dt>${label}</dt><dd>${text}</dd></div>`;
   const rows = sockets.map(s => {
     const ready = s.online && !s.stalled;
-    const color = s.stalled || s.deferred ? 'warn' : ready ? 'good' : 'bad';
-    const state = s.stalled ? 'Восстановление' : s.deferred ? 'На паузе' : ready ? 'В сети' : 'Не в сети';
+    const color = s.sleeping || s.draining ? '' : s.stalled || s.deferred ? 'warn' : ready ? 'good' : 'bad';
+    const state = s.sleeping ? 'Резерв' : s.draining ? 'Завершение передачи' : s.stalled ? 'Восстановление' : s.deferred ? 'На паузе' : ready ? 'В сети' : 'Не в сети';
     const lastFailure = [];
     if (s.last_stall_ms != null) lastFailure.push(`без прогресса ${fmt(s.last_stall_ms)} мс`);
     if (!s.stalled && s.last_recovery_ms != null) lastFailure.push(`сокет восстановлен за ${fmt(s.last_recovery_ms)} мс`);
@@ -292,18 +373,27 @@ function drawPlot() {
   const jitter = measured ? ms(primary.jitter_us) : '—';
   const loss = measured ? primary.probe_loss_per_mille : null;
   const active = selected < 0 ? ' канала реального времени' : '';
-  const latency = mode === 'rtt';
+  $('qos-mode').hidden = !s.paths.some(p => p.qos);
+  if ($('qos-mode').hidden && mode === 'queue') mode = 'rtt';
+  const latency = mode !== 'speed';
   const start = last().t - range * 60000;
   const points = [];
   let max = 0;
-  samples.forEach((point, index) => {
+  const list = historyPoints().filter(p => p.t <= last().t);
+  quality(list, start);
+  list.forEach((point, index) => {
     if (point.t < start) return;
     const i = selected < 0 ? s.paths.findIndex(p => p.id === point.realtime) : selected;
     const route = point.paths[i];
-    const y = latency ? [!point.probe_unconfirmed && route?.[4] && route[2] != null ? route[2] / 1000 : null] :
-      rate(samples[index - 1], point, selected);
+    const value = mode === 'queue' ? point.queue?.[i] : mode === 'jitter' ? point.jitter[i] : route?.[mode === 'loss' ? 3 : 2];
+    const totals = selected < 0 ? point.bytes : point.channels?.[selected].bytes;
+    const y = latency ? [!point.probe_unconfirmed && route?.[4] && value != null ? value / (mode === 'loss' ? 10 : 1000) : null] :
+      totals ? totals.map(n => point.observed ? n * 8000 / point.observed : null) : rate(list[index-1], point, selected);
     max = Math.max(max, ...y);
-    points.push({ t: point.t, y });
+    const prev = list[index-1]?.gateway;
+    const repaired = point.repairs || (prev && point.gateway?.[0] > prev[0]);
+    const failed = point.repair_failures || (prev && point.gateway?.[1] > prev[1]);
+    points.push({ t: point.t, y, gap:point.gap, switches:point.switches, repaired, failed });
   });
   const delays = latency ? points.map(p => p.y[0]).filter(Number.isFinite).sort((a, b) => a - b) : [];
   const p95 = delays[Math.ceil(delays.length * .95) - 1];
@@ -312,13 +402,13 @@ function drawPlot() {
     metric('Джиттер', jitter, 'мс', '', icon('M2 11h3l3-6 4 10 3-7h3')) :
     metric('Приём', ...speed(rx), 'rx', icon('M10 3v14m-6-6 6 6 6-6', 'rx')) +
     metric('Передача', ...speed(tx), 'tx', icon('M10 17V3M4 9l6-6 6 6', 'tx'))) +
-    (latency ? metric('RTT p95', fmt(p95), 'мс') :
+    (latency ? metric('p95 графика', fmt(p95), mode === 'loss' ? '%' : 'мс') :
       metric('Задержка', rtt, 'мс', '', icon('M2 10h4l3-7 3 14 3-7h3'))) +
     metric('Потери', loss == null ? '—' : fmt(loss / 10), '%', '', icon('M3 16v-2m4 2v-6m4 6V7m4 9V3'));
   $('metrics').title = `Задержка и потери проб${active}${selected < 0 && primary ? ' · ' + primary.name : ''}`;
 
   const w = plot.clientWidth, h = plot.clientHeight, top = 26, bottom = h - 26;
-  const unit = latency ? 'мс' : max >= 1e9 ? 'Гбит/с' : max >= 1e6 || !max ? 'Мбит/с' : max >= 1000 ? 'кбит/с' : 'бит/с';
+  const unit = mode === 'loss' ? '%' : latency ? 'мс' : max >= 1e9 ? 'Гбит/с' : max >= 1e6 || !max ? 'Мбит/с' : max >= 1000 ? 'кбит/с' : 'бит/с';
   const scale = { 'Гбит/с': 1e9, 'Мбит/с': 1e6, 'кбит/с': 1000 }[unit] || 1;
   const peak = max / scale;
   const step = 10 ** Math.floor(Math.log10(Math.max(peak, .1) / 8));
@@ -336,10 +426,10 @@ function drawPlot() {
   const ticks = w < 480 ? 3 : w < 800 ? 5 : 6;
   for (let i = 0; i <= ticks; i++) {
     const t = start + range * 60000 * i / ticks;
-    const label = i === ticks ? (paused || disconnected ? timeAt(t) : 'Сейчас') : timeAt(t);
+    const label = i === ticks ? (paused || disconnected ? timeAt(t) : 'Сейчас') : range === 10080 ? new Date(data.started_ms+t).toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'}) : timeAt(t);
     svg += `<text x="${x(t)}" y="${h - 3}" text-anchor="${i === ticks ? 'end' : i ? 'middle' : 'start'}">${label}</text>`;
   }
-  const series = latency ? ['Задержка'] : ['Приём', 'Передача'];
+  const series = latency ? [{rtt:'Задержка', jitter:'Джиттер', queue:'Очередь QoS', loss:'Потери'}[mode]] : ['Приём', 'Передача'];
   let populated = false;
   series.forEach((_, k) => {
     const color = k ? 'var(--purple)' : 'var(--blue)';
@@ -354,7 +444,7 @@ function drawPlot() {
       line = '';
     }
     for (const point of points) {
-      if (point.y[k] == null || (previous && point.t - previous.t > 3000)) finishLine();
+      if (point.y[k] == null || (point.gap || previous && point.t - previous.t > (intervals[range] ? intervals[range][1] + 1500 : 3000))) finishLine();
       if (point.y[k] == null) continue;
       const xx = x(point.t).toFixed(1), yy = y(point.y[k]).toFixed(1);
       if (!line) from = xx;
@@ -363,14 +453,17 @@ function drawPlot() {
       populated = true;
     }
     finishLine();
-    if (previous === points.at(-1)) {
-      svg += `<circle cx="${right}" cy="${y(previous.y[k])}" r="3.5" stroke="var(--panel)" stroke-width="1.5" fill="${color}"/>`;
+    if (previous && previous === points.at(-1)) {
+      svg += `<circle cx="${x(previous.t)}" cy="${y(previous.y[k])}" r="3.5" stroke="var(--panel)" stroke-width="1.5" fill="${color}"/>`;
     }
   });
+  for (const p of points) if (p.failed || p.repaired)
+    svg += `<circle cx="${x(p.t)}" cy="${top}" r="3" fill="var(--${p.failed ? 'amber' : 'green'})"><title>${p.failed ? 'Ошибка проверки шлюза' : 'Шлюз восстановлен'}</title></circle>`;
+  for (const p of points) if (p.switches) svg += `<path d="M${x(p.t)} ${top}V${bottom}" stroke="var(--amber)" stroke-dasharray="3 4"><title>Переключения · ${p.switches}</title></path>`;
   $('chart').innerHTML = svg;
   $('empty-chart').hidden = populated;
-  $('empty-chart').textContent = latency ? 'Нет замеров задержки' : 'Ожидаем следующий замер…';
-  plot.setAttribute('aria-label', `${series.join(' и ')}, ${unit}, за ${range} мин. Листайте значения стрелками.`);
+  $('empty-chart').textContent = latency ? 'Нет замеров' : 'Ожидаем следующий замер…';
+  plot.setAttribute('aria-label', `${series.join(' и ')}, ${unit}, за ${intervalLabel()}. Листайте значения стрелками.`);
   chart = { points, x, left, right, series, start };
   showCursor();
 }
@@ -381,11 +474,12 @@ function showCursor() {
   if (cursor == null || !chart) return;
   const {points, x, left, right, series, start} = chart;
   const t = start + ((cursor - left) / (right - left)) * range * 60000;
+  if (!points.length) return;
   const nearest = points.reduce((a, b) => Math.abs(a.t - t) < Math.abs(b.t - t) ? a : b);
   if (Math.abs(t - nearest.t) > Math.max(1500, range * 60000 / (right - left) * 2)) return;
   hint.innerHTML = `<time>${timeAt(nearest.t)}</time>` + series.map((name, k) => {
     const n = nearest.y[k];
-    const text = n == null ? '—' : mode === 'rtt' ? fmt(n) + ' мс' : speed(n).join(' ');
+    const text = n == null ? '—' : mode === 'loss' ? fmt(n) + ' %' : mode !== 'speed' ? fmt(n) + ' мс' : speed(n).join(' ');
     return `<div class="${k ? 'tx' : 'rx'}"><span>${name}</span><span>${text}</span></div>`;
   }).join('');
   hint.hidden = hair.hidden = false;
@@ -533,6 +627,17 @@ function renderEvents() {
     const prev = samples[i - 1], cur = samples[i];
     const add = (color, message) => rows.push(`<div class="event"><time>${timeAt(cur.t)}</time>
       ${dot(color)}<span>${esc(message)}</span></div>`);
+    const g = cur.gateway, last = prev?.gateway;
+    if (g && last && g[0] > last[0]) add('good', 'Восстановлены объекты шлюза');
+    if (g && last && g[1] > last[1]) add('warn', 'Ошибка проверки шлюза');
+    if (g && last?.[2] && !g[2]) add('good', 'Проверка шлюза снова проходит');
+    const f = cur.failover, old = prev?.failover;
+    if (f && old && f.switches > old.switches)
+      add('rx', f.backup_active ? 'Выбран резервный VPS' : 'Выбран основной VPS');
+    if (f?.unavailable && !old?.unavailable) add('warn', 'Оба VPS недоступны');
+    if (old?.unavailable && f && !f.unavailable) add('good', 'VPS снова доступен');
+    if (f && old && f.timeouts > old.timeouts)
+      add('warn', 'Таймаут проверки ' + (f.backup_active ? 'основного VPS' : 'резервного VPS'));
     if (cur.export_event === 'failed') add('warn', 'Не удалось сохранить статистику в файл');
     if (cur.export_event === 'late') add('warn', 'Запись статистики задерживается');
     if (cur.export_event === 'ok') add('good', 'Запись статистики возобновлена');
@@ -584,7 +689,7 @@ function renderEvents() {
 
 function render() {
   const match = location.hash.match(/^#path-(\d+)$/);
-  page = match ? 'paths' : ['paths', 'services', 'events'].includes(location.hash.slice(1)) ?
+  page = match ? 'paths' : ['paths', 'services', 'events', 'diagnostics'].includes(location.hash.slice(1)) ?
     location.hash.slice(1) : 'overview';
   for (const a of document.querySelectorAll('nav a')) {
     if (a.hash === '#' + page) {
@@ -609,11 +714,15 @@ function render() {
   selected = page !== 'paths' ? -1 : Math.max(0, s.paths.findIndex(p => p.id === (match ? +match[1] : s.bulk_path)));
   $('clock').textContent = timeAt(last().t);
   $('version').textContent = `Perekat ${data.version}`;
-  $('footnote').textContent = `${data.tun} · Быстрые переключения — ${s.fast_switches}`;
-  for (const id of ['overview', 'paths', 'services', 'events']) $(id).hidden = page !== id;
+  const f = s.failover;
+  const server = !f ? '' : (f.unavailable ? 'Оба VPS недоступны' :
+    f.backup_active ? 'Выбран резервный VPS' : 'Выбран основной VPS') +
+    (f.probing ? ' · Проверка ' + (f.backup_active ? 'основного' : 'резервного') : '') + ' · ';
+  $('footnote').textContent = server + `${data.tun} · Быстрые переключения — ${s.fast_switches}`;
+  for (const id of ['overview', 'paths', 'services', 'events', 'diagnostics']) $(id).hidden = page !== id;
   $('traffic').hidden = !['overview', 'paths'].includes(page);
   $('channels').hidden = page !== 'overview';
-  if (page === 'overview') renderOverview();
+  if (page === 'overview') { renderOverview(); devices(data.devices); }
   if (page === 'paths') renderPath(s);
   if (page === 'services') renderServices(s);
   if (page === 'events') renderEvents();
@@ -639,7 +748,11 @@ $('plot').addEventListener('keydown', e => {
 });
 for (const el of document.querySelectorAll('button[data-range],button[data-mode]')) {
   el.addEventListener('click', () => {
-    if (el.dataset.range) range = Number(el.dataset.range);
+    if (el.dataset.range) {
+      range = Number(el.dataset.range);
+      clearTimeout(timer);
+      poll();
+    }
     if (el.dataset.mode) mode = el.dataset.mode;
     for (const b of el.parentNode.children) b.setAttribute('aria-pressed', b === el);
     clearCursor();
@@ -682,6 +795,15 @@ async function poll() {
         data = reply;
       }
     }
+    const wanted = range;
+    if (intervals[wanted] && data && (archive?.range !== wanted || archive.start !== data.started_ms ||
+        performance.now() - archive.at > 10000)) {
+      const response = await fetch('/api/' + intervals[wanted][0], {signal:controller.signal, credentials:'omit'});
+      if (!response.ok) throw new Error('history');
+      const [start, rows] = await response.json();
+      if (!paused && start === data.started_ms)
+        archive = {range:wanted, start, at:performance.now(), points:rows.map(b => bucket(b,start))};
+    }
     refreshed = performance.now() - reply.age_ms;
     disconnected = reply.age_ms > 3000 || (!reply.latest && !!data);
   } catch {
@@ -723,3 +845,28 @@ document.addEventListener('visibilitychange', () => {
 });
 render();
 poll();
+
+$('explain').addEventListener('click', async () => {
+  const output = $('forecast');
+  $('explain').disabled = true;
+  output.textContent = 'Проверяем правила…';
+  try {
+    const response = await fetch('/api/explain', {credentials: 'omit', cache: 'no-store', redirect: 'error', headers: {
+      'X-Perekat-Client': $('client-ip').value.trim(),
+      'X-Perekat-Target': $('destination').value.trim()
+    }});
+    if (!response.ok) throw Error();
+    const v = await response.json();
+    const lines = [`Прогноз · ${v.route} (${v.reason})`, `DNS · ${v.dns}`];
+    if (v.source) lines.push('Правило для ' + v.source);
+    if (v.suffix) lines.push('Суффикс · ' + v.suffix);
+    if (v.cidr) lines.push('Сеть · ' + v.cidr);
+    lines.push('Настроены · ' + v.configured_transports.join(', '));
+    lines.push('Готовы по снимку · ' + (v.observed_ready ? (v.observed_ready.join(', ') || 'нет готовых') : 'нет данных'));
+    const ttl = v.observed_ttl_seconds;
+    if (ttl) lines.push(`Остаток TTL по наблюдениям · direct ${ttl.direct} с, tunnel ${ttl.tunnel} с`);
+    output.textContent = lines.join('\n');
+  } catch {
+    output.textContent = 'Проверьте IPv4 клиента в LAN, домен или адрес назначения и наличие настроек routing.';
+  } finally { $('explain').disabled = false; }
+});

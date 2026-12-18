@@ -444,3 +444,6 @@ fn server_reply_cannot_fall_back_after_tun_removal() {
     cmd("nft", &["delete", "table", "ip", "observation"]);
     cmd("ip", &["netns", "del", "pkgw-service"]);
 }
+
+#[path = "ownership/devices.rs"]
+mod devices;

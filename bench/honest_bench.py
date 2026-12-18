@@ -229,7 +229,8 @@ def build_configs(binary, work, mode, wan_mtu=1500, rekey_seconds=120,
     for role in ('client', 'server'):
         pub[role] = run(binary, 'keygen', '--out', work / f'{role}.key').stdout.strip()
     gre_key = work / 'gre.key'
-    gre_key.write_bytes(secrets.token_bytes(32))
+    with os.fdopen(os.open(gre_key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as key:
+        key.write(secrets.token_bytes(32))
     pki = generate_pki(work / 'pki')
 
     kinds = ('tls', 'quic', 'gre') if mode == 'tripath' else (mode,)
@@ -417,6 +418,7 @@ print(json.dumps({{
     "received": len(times),
     "loss_pct": round(100.0 * (len(sent) - len(times)) / max(1, len(sent)), 2),
     "p50_ms": round(median(times), 2) if times else None,
+    "p95_ms": round(times[math.ceil(0.95 * len(times)) - 1], 2) if times else None,
     "p99_ms": round(times[math.ceil(0.99 * len(times)) - 1], 2) if times else None,
     "max_ms": round(max(times), 2) if times else None,
     "missed_40ms": len(sent) - sum(t <= 40.0 for t in times),

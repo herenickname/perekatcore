@@ -9,6 +9,15 @@ pub struct UdpFlow {
     ports: [u8; 4],
 }
 
+impl UdpFlow {
+    pub fn client(self) -> Ipv4Addr {
+        Ipv4Addr::from(<[u8; 4]>::try_from(&self.endpoints[..4]).unwrap())
+    }
+    pub fn destination(self) -> Ipv4Addr {
+        Ipv4Addr::from(<[u8; 4]>::try_from(&self.endpoints[4..]).unwrap())
+    }
+}
+
 /// NFQUEUE can copy just a prefix. Still validate the wire lengths against
 /// the original datagram, and never interpret padding as application data.
 pub fn udp_prefix(frame: &[u8], original_len: usize) -> Option<(UdpFlow, &[u8])> {
@@ -54,6 +63,13 @@ pub fn allowed_service_ip(service: Ipv4Addr, cfg: &Config) -> bool {
         || service == cfg.tun.local
         || service == cfg.tun.peer
     {
+        return false;
+    }
+    if cfg.failover.as_ref().is_some_and(|b| {
+        b.peers
+            .iter()
+            .any(|a| a.ip() == std::net::IpAddr::V4(service))
+    }) {
         return false;
     }
     !cfg.paths.iter().any(|p| {
@@ -105,7 +121,7 @@ pub fn allowed(bytes: &[u8], cfg: &Config, inbound: bool) -> bool {
     allowed_service_ip(service, cfg)
 }
 
-fn internet_checksum(bytes: &[u8]) -> u16 {
+pub(crate) fn internet_checksum(bytes: &[u8]) -> u16 {
     let mut words = bytes.chunks_exact(2);
     let mut sum: u32 = words
         .by_ref()
@@ -126,8 +142,9 @@ pub fn clamp_gateway_syn_mss(ip: &mut [u8], cfg: &Config, mtu: u16) -> bool {
     if ip.len() < 44 || ip[0] != 0x45 || ip[9] != 6 || ip[33] & 0x07 != 0x02 {
         return false;
     }
-    if cfg.gateway.is_none()
-        || (ip[12..16] == cfg.tun.peer.octets() && ip[16..20] == cfg.tun.local.octets())
+    if (!cfg.traffic.destination_mtu
+        && (cfg.gateway.is_none()
+            || (ip[12..16] == cfg.tun.peer.octets() && ip[16..20] == cfg.tun.local.octets())))
         || usize::from(u16::from_be_bytes([ip[2], ip[3]])) != ip.len()
         || u16::from_be_bytes([ip[6], ip[7]]) & !0x4000 != 0
         || mtu < 68
@@ -297,6 +314,16 @@ pub fn fragments(ip: &[u8], mtu: u16, mut emit: impl FnMut(&mut [u8])) -> bool {
 
 pub fn classify(p: &[u8], config: &Traffic) -> TrafficClass {
     if p.len() >= 20 && config.realtime_dscp.contains(&(p[1] >> 2)) {
+        return TrafficClass::Realtime;
+    }
+    if !config.realtime_tcp_ports.is_empty()
+        && tcp_flow(p).is_some()
+        && [20, 22].iter().any(|&i| {
+            config
+                .realtime_tcp_ports
+                .contains(&u16::from_be_bytes([p[i], p[i + 1]]))
+        })
+    {
         return TrafficClass::Realtime;
     }
     if p.len() >= 28
@@ -676,6 +703,8 @@ mod tests {
     #[test]
     fn class_uses_explicit_ports_and_dscp() {
         let cfg = Traffic {
+            qos: None,
+            destination_mtu: false,
             multipath_tcp: false,
             multipath_rate_bias: false,
             multipath_mode: None,
@@ -693,6 +722,7 @@ mod tests {
             tun_gso: Some(false),
             tun_gro: Some(false),
             realtime_udp_ports: vec![49114],
+            realtime_tcp_ports: vec![],
             realtime_dscp: vec![46],
             outer_realtime_dscp: None,
         };

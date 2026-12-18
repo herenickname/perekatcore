@@ -1,4 +1,5 @@
 //! One authenticated TCP/TLS stream carrying complete datagrams for a fixed, local Noise engine.
+mod adaptive;
 mod firefox_tls;
 #[cfg(target_os = "linux")]
 mod progress;
@@ -18,11 +19,11 @@ use std::{
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     thread::{self, JoinHandle},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 pub const MAX_DATAGRAM: usize = 65507 - 8;
@@ -68,11 +69,15 @@ pub struct Config {
 /// current connection; byte and stall counters are cumulative for the slot.
 #[derive(Clone, Debug, Default)]
 pub struct SocketStatus {
+    pub sleeping: bool,
+    pub draining: bool,
     pub online: bool,
     pub generation: u64,
     pub tx_bytes: u64,
     pub rx_bytes: u64,
     pub rtt_us: Option<u32>,
+    pub retrans_per_mille: Option<u16>,
+    pub ecmp_rotations: u64,
     pub unacked: Option<u32>,
     pub not_sent_bytes: Option<u32>,
     pub deferred: bool,
@@ -91,6 +96,8 @@ impl SocketStatus {
 
 #[derive(Clone, Debug, Default)]
 pub struct Status {
+    pub min_connections: Option<usize>,
+    pub target_connections: usize,
     pub online: bool,
     /// Increments once on each fresh mutually authenticated session.
     pub generation: u64,
@@ -124,6 +131,7 @@ pub struct Status {
     pub connect_timeouts: u64,
     pub syn_hedges: u64,
     pub syn_hedge_wins: u64,
+    pub ecmp_rotations: u64,
     pub rejected_peer_ip: u64,
     pub protocol_errors: u64,
     pub local_io_drops: u64,
@@ -132,13 +140,23 @@ pub struct Status {
     socket: SocketStatus,
 }
 
+const ECMP_ROTATE_COOLDOWN: Duration = Duration::from_secs(12);
+const ECMP_DEGRADED_RETRANS_PM: u16 = 50;
+const ECMP_CLEAN_MARGIN_PM: u16 = 30;
+
 pub(crate) struct PoolCoord {
+    adaptive: Option<adaptive::Adaptive>,
     online_mask: AtomicUsize,
     recovering: AtomicBool,
     probe_slot: AtomicUsize,
     deferred: AtomicUsize,
     repair: AtomicBool,
     pool_state: Arc<AtomicU64>,
+    // Per-slot lock-free TCP quality metrics updated by workers from TCP_INFO.
+    slot_retrans_pm: [AtomicU16; 4],
+    slot_score_us: [AtomicU32; 4],
+    rr_cursor: AtomicUsize,
+    last_ecmp_rotate: Mutex<Option<Instant>>,
     // Serializes membership changes and records the last TCP ACK progress of
     // each slot. Packet selection only needs the published atomic bitmask.
     progress: Mutex<[Option<Instant>; 4]>,
@@ -147,19 +165,122 @@ pub(crate) struct PoolCoord {
 impl PoolCoord {
     pub(crate) fn new(pool_state: Arc<AtomicU64>) -> Self {
         Self {
+            adaptive: None,
             online_mask: AtomicUsize::new(0),
             recovering: AtomicBool::new(false),
             probe_slot: AtomicUsize::new(0),
             deferred: AtomicUsize::new(0),
             repair: AtomicBool::new(false),
             pool_state,
+            slot_retrans_pm: std::array::from_fn(|_| AtomicU16::new(0)),
+            slot_score_us: std::array::from_fn(|_| AtomicU32::new(0)),
+            rr_cursor: AtomicUsize::new(0),
+            last_ecmp_rotate: Mutex::new(None),
             progress: Mutex::new([None; 4]),
         }
+    }
+
+    pub(crate) fn update_quality(&self, idx: usize, retrans_pm: u16, score_us: u32) {
+        if idx < 4 {
+            self.slot_retrans_pm[idx].store(retrans_pm, Ordering::Release);
+            self.slot_score_us[idx].store(score_us, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn slot_score(&self, idx: usize) -> u32 {
+        if idx < 4 {
+            self.slot_score_us[idx].load(Ordering::Acquire)
+        } else {
+            0
+        }
+    }
+
+    /// Filter `base_mask` to avoid sockets with heavy TCP retransmissions when
+    /// at least one substantially cleaner sibling socket is online.
+    pub(crate) fn healthy_mask(&self, base_mask: usize) -> usize {
+        if base_mask.count_ones() <= 1 {
+            return base_mask;
+        }
+        let mut min_retrans = u16::MAX;
+        for i in 0..4 {
+            if base_mask & (1 << i) != 0 {
+                min_retrans = min_retrans.min(self.slot_retrans_pm[i].load(Ordering::Acquire));
+            }
+        }
+        let mut filtered = 0usize;
+        for i in 0..4 {
+            if base_mask & (1 << i) != 0 {
+                let r = self.slot_retrans_pm[i].load(Ordering::Acquire);
+                let degraded = r >= ECMP_DEGRADED_RETRANS_PM
+                    && r >= min_retrans.saturating_add(ECMP_CLEAN_MARGIN_PM);
+                if !degraded {
+                    filtered |= 1 << i;
+                }
+            }
+        }
+        if filtered == 0 {
+            base_mask
+        } else {
+            filtered
+        }
+    }
+
+    pub(crate) fn next_rr(&self) -> usize {
+        self.rr_cursor.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Request bounded rotation of the single worst persistently degraded slot
+    /// while guaranteeing at least one other online socket keeps carrying traffic.
+    pub(crate) fn reserve_ecmp_rotation(&self, idx: usize, now: Instant) -> bool {
+        if idx >= 4 || self.recovering.load(Ordering::Acquire) {
+            return false;
+        }
+        let online = self.online_mask.load(Ordering::Acquire);
+        if online.count_ones() < 2 || online & (1 << idx) == 0 {
+            return false;
+        }
+        let my_retrans = self.slot_retrans_pm[idx].load(Ordering::Acquire);
+        if my_retrans < ECMP_DEGRADED_RETRANS_PM {
+            return false;
+        }
+        // Only rotate the single worst online socket (never two at once).
+        let my_key = (my_retrans, self.slot_score_us[idx].load(Ordering::Acquire), idx);
+        for i in 0..4 {
+            if i != idx && online & (1 << i) != 0 {
+                let other_key = (
+                    self.slot_retrans_pm[i].load(Ordering::Acquire),
+                    self.slot_score_us[i].load(Ordering::Acquire),
+                    i,
+                );
+                if other_key > my_key {
+                    return false;
+                }
+            }
+        }
+        let mut last = self
+            .last_ecmp_rotate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|at| now.saturating_duration_since(at) < ECMP_ROTATE_COOLDOWN) {
+            return false;
+        }
+        // Ensure at least one non-deferred sibling remains online to absorb traffic.
+        let deferred = self.deferred.load(Ordering::Acquire);
+        if (online & !(deferred | (1 << idx))) == 0 {
+            return false;
+        }
+        self.deferred.fetch_or(1 << idx, Ordering::AcqRel);
+        *last = Some(now);
+        true
     }
 
     pub(crate) fn mark_online(&self, idx: usize) -> u64 {
         let mut progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
         progress[idx] = Some(Instant::now());
+        if idx < 4 {
+            self.slot_retrans_pm[idx].store(0, Ordering::Release);
+            self.slot_score_us[idx].store(0, Ordering::Release);
+        }
         self.deferred.fetch_and(!(1 << idx), Ordering::Release);
         let old_mask = self.online_mask.fetch_or(1usize << idx, Ordering::AcqRel);
         let cur = self.pool_state.load(Ordering::Acquire);
@@ -182,6 +303,10 @@ impl PoolCoord {
     pub(crate) fn mark_offline(&self, idx: usize) {
         let mut progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
         progress[idx] = None;
+        if idx < 4 {
+            self.slot_retrans_pm[idx].store(0, Ordering::Release);
+            self.slot_score_us[idx].store(0, Ordering::Release);
+        }
         let bit = 1usize << idx;
         let old = self.online_mask.load(Ordering::Acquire);
         let mask = old & !bit;
@@ -266,6 +391,59 @@ impl PoolCoord {
         if self.deferred.load(Ordering::Relaxed) & bit != 0 {
             self.deferred.fetch_and(!bit, Ordering::Release);
         }
+    }
+}
+
+#[cfg(test)]
+mod ecmp_pool_tests {
+    use super::*;
+
+    #[test]
+    fn healthy_mask_steers_away_from_high_retrans_slot() {
+        let pool = PoolCoord::new(Arc::new(AtomicU64::new(0)));
+        pool.mark_online(0);
+        pool.mark_online(1);
+        assert_eq!(pool.healthy_mask(0b11), 0b11);
+
+        // Slot 0 hits broken ECMP branch (11.5% retrans), slot 1 is clean (1.6%).
+        pool.update_quality(0, 115, 83_750);
+        pool.update_quality(1, 16, 49_000);
+        assert_eq!(pool.healthy_mask(0b11), 0b10);
+
+        // If BOTH slots are equally degraded, never starve the pool.
+        pool.update_quality(1, 110, 82_000);
+        assert_eq!(pool.healthy_mask(0b11), 0b11);
+
+        // Once slot 0 recovers, both sockets are eligible again.
+        pool.update_quality(0, 10, 40_000);
+        pool.update_quality(1, 12, 42_000);
+        assert_eq!(pool.healthy_mask(0b11), 0b11);
+    }
+
+    #[test]
+    fn reserve_ecmp_rotation_picks_single_worst_slot_with_cooldown_and_keeps_pool_alive() {
+        let pool = PoolCoord::new(Arc::new(AtomicU64::new(0)));
+        pool.mark_online(0);
+        let now = Instant::now();
+
+        // Never rotate the last online socket.
+        pool.update_quality(0, 150, 90_000);
+        assert!(!pool.reserve_ecmp_rotation(0, now));
+
+        // Add clean sibling slot 1 -> worst slot 0 rotates, slot 1 cannot rotate.
+        pool.mark_online(1);
+        pool.update_quality(1, 10, 45_000);
+        assert!(!pool.reserve_ecmp_rotation(1, now));
+        assert!(pool.reserve_ecmp_rotation(0, now));
+        // Slot 0 is now deferred while slot 1 stays active.
+        assert_eq!(pool.online_mask(), 0b10);
+
+        // Cooldown prevents immediate second rotation even if slot 1 also degrades.
+        pool.mark_offline(0);
+        pool.mark_online(0);
+        pool.update_quality(1, 120, 85_000);
+        assert!(!pool.reserve_ecmp_rotation(1, now + Duration::from_secs(5)));
+        assert!(pool.reserve_ecmp_rotation(1, now + ECMP_ROTATE_COOLDOWN));
     }
 }
 
@@ -652,10 +830,29 @@ impl Carrier {
         Self::start_with_identity(cfg, connections, None)
     }
     pub fn start_with_identity(
-        mut cfg: Config,
+        cfg: Config,
         connections: usize,
         id: Option<&dyn perekat_peer_tls::PeerCredentials>,
     ) -> io::Result<(Self, RingEndpoint)> {
+        Self::start_pool(cfg, connections, None, id)
+    }
+
+    pub fn start_pool(
+        mut cfg: Config,
+        connections: usize,
+        min: Option<usize>,
+        id: Option<&dyn perekat_peer_tls::PeerCredentials>,
+    ) -> io::Result<(Self, RingEndpoint)> {
+        if let Some(n) = min {
+            if !cfg!(target_os = "linux")
+                || !matches!(cfg.mode, Mode::Dial { .. })
+                || cfg.bind.port() != 0
+                || !(1..connections).contains(&n)
+                || connections > 4
+            {
+                return Err(invalid("invalid adaptive TLS pool"));
+            }
+        }
         let embedded = match id {
             Some(id) => {
                 let (material, pin) = cfg.peer_material(id)?;
@@ -672,7 +869,9 @@ impl Carrier {
             RingBridge::new_pooled_eventfd(connections, DEFAULT_RING_CAPACITY, DEFAULT_MAX_BYTES)?;
         let (tls, alpns) = cfg.load(embedded)?;
         let state = Arc::new(AtomicU64::new(0));
-        let pool = Arc::new(PoolCoord::new(state.clone()));
+        let mut coord = PoolCoord::new(state.clone());
+        coord.adaptive = min.map(|n| adaptive::Adaptive::new(n, connections));
+        let pool = Arc::new(coord);
         let mut stops = Vec::with_capacity(connections + 1);
         let mut workers = Vec::with_capacity(connections + 1);
         let mut statuses = Vec::with_capacity(connections);
@@ -715,6 +914,7 @@ impl Carrier {
                 w_cfg.bind = SocketAddr::new(cfg.bind.ip(), 0);
             }
             let initial = match w_cfg.mode {
+                Mode::Dial { .. } if idx >= min.unwrap_or(connections) => None,
                 Mode::Dial { .. } => Some(w_cfg.socket()?),
                 Mode::Listen { .. } => None,
             };
@@ -805,6 +1005,28 @@ impl Carrier {
         flow_hash: Option<u64>,
         data: &[u8],
     ) -> io::Result<()> {
+        self.send_inner(generation, flow_hash, data, false)
+    }
+
+    /// Call once for each received record identified as a control probe
+    /// by the authenticated inner protocol. No payload inspection here.
+    pub fn received_probe(&self) {
+        if let Some(a) = self.pool.as_ref().and_then(|p| p.adaptive.as_ref()) {
+            a.inbound.fetch_sub(1, Ordering::Release);
+        }
+    }
+
+    pub fn send_probe(&self, generation: u64, slot: u64, data: &[u8]) -> io::Result<()> {
+        self.send_inner(generation, Some(slot), data, true)
+    }
+
+    fn send_inner(
+        &self,
+        generation: u64,
+        flow_hash: Option<u64>,
+        data: &[u8],
+        probe: bool,
+    ) -> io::Result<()> {
         let state = self.link_state();
         if !state.0 || state.1 != generation || self.tx_rings.is_empty() {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -812,14 +1034,26 @@ impl Carrier {
         if self.tx_rings.len() == 1 {
             return self.tx_rings[0].send(generation, data);
         }
+        if let Some(pool) = &self.pool {
+            if let Some(a) = &pool.adaptive {
+                return a.send(pool, &self.tx_rings, generation, flow_hash, probe, data);
+            }
+        }
         let mask = self.pool.as_ref().map_or(1, |p| p.online_mask());
         if mask == 0 {
             return Err(io::ErrorKind::WouldBlock.into());
         }
+        // Keep probes cycling across all online sockets so degraded members stay
+        // measured, while steering real traffic away from high-retrans sockets.
+        let sel_mask = if probe {
+            mask
+        } else {
+            self.pool.as_ref().map_or(mask, |p| p.healthy_mask(mask))
+        };
         let mut active = [0usize; 8];
         let mut n = 0usize;
         for i in 0..self.tx_rings.len().min(8) {
-            if mask & (1 << i) != 0 {
+            if sel_mask & (1 << i) != 0 {
                 active[n] = i;
                 n += 1;
             }
@@ -830,12 +1064,24 @@ impl Carrier {
         let chosen = if let Some(h) = flow_hash {
             active[(h as usize) % n]
         } else {
-            let mut best_idx = active[0];
-            let mut best_depth = self.tx_rings[best_idx].tx_depth();
-            for &idx in &active[1..n] {
-                let d = self.tx_rings[idx].tx_depth();
-                if d < best_depth {
-                    best_depth = d;
+            // Quality-aware least-queued selection with fair round-robin tie-break
+            // (fixes active[0] starvation bias when multiple sockets are idle).
+            let start = self.pool.as_ref().map_or(0, |p| p.next_rr()) % n;
+            let mut best_idx = active[start];
+            let mut best_key = (
+                self.tx_rings[best_idx].tx_depth(),
+                self.pool
+                    .as_ref()
+                    .map_or(0, |p| p.slot_score(best_idx) / 8_000),
+            );
+            for step in 1..n {
+                let idx = active[(start + step) % n];
+                let key = (
+                    self.tx_rings[idx].tx_depth(),
+                    self.pool.as_ref().map_or(0, |p| p.slot_score(idx) / 8_000),
+                );
+                if key < best_key {
+                    best_key = key;
                     best_idx = idx;
                 }
             }
@@ -909,9 +1155,20 @@ impl Carrier {
             out.connect_timeouts += s.connect_timeouts;
             out.syn_hedges += s.syn_hedges;
             out.syn_hedge_wins += s.syn_hedge_wins;
+            out.ecmp_rotations += s.socket.ecmp_rotations;
             out.rejected_peer_ip += s.rejected_peer_ip;
             out.protocol_errors += s.protocol_errors;
             out.local_io_drops += s.local_io_drops;
+        }
+        out.target_connections = out.sockets.len();
+        if let Some(a) = self.pool.as_ref().and_then(|p| p.adaptive.as_ref()) {
+            out.min_connections = Some(a.min);
+            out.target_connections = a.target.load(Ordering::Acquire);
+            let enabled = a.enabled.load(Ordering::Acquire);
+            for (i, slot) in out.sockets.iter_mut().enumerate() {
+                slot.sleeping = i >= enabled && !slot.online;
+                slot.draining = i >= out.target_connections && !slot.sleeping;
+            }
         }
         out.online = online;
         out.generation = generation;

@@ -72,6 +72,15 @@ pub fn build_nft_script(cfg: &Config, listen_port: u16, delete_existing: bool) -
         }
     }
 
+    if let Some(b) = &cfg.failover {
+        for peer in &b.peers {
+            if let std::net::IpAddr::V4(ip) = peer.ip() {
+                if !is_in_reserved_cidr(ip) && !source_cidr.contains(&ip) {
+                    extra_hosts.insert(ip);
+                }
+            }
+        }
+    }
     let mut s = String::new();
     if delete_existing {
         s.push_str(&format!("delete table ip {TABLE_NAME}\n"));
@@ -159,6 +168,7 @@ pub struct SplitTcpNft {
     policy_table: Option<String>,
     listen_port: u16,
     enabled: bool,
+    monitored: bool,
     installed: bool,
     down_since: Option<Instant>,
 }
@@ -180,6 +190,7 @@ impl SplitTcpNft {
             policy_table,
             listen_port,
             enabled: active,
+            monitored: cfg.gateway_repair && cfg.routing.is_some(),
             installed: false,
             down_since: None,
         }
@@ -208,13 +219,19 @@ impl SplitTcpNft {
         }
     }
 
+    pub fn policy_active(&self) -> bool {
+        self.monitored && self.installed
+    }
+
     pub fn sync(&mut self, any_path_healthy: bool, now: Instant) {
         if !self.enabled {
             return;
         }
         if any_path_healthy {
             self.down_since = None;
-            if !self.installed {
+            if self.monitored {
+                self.installed = true;
+            } else if !self.installed {
                 if let Some(table) = &self.policy_table {
                     match run_nft(&format!("add element inet {table} intercept {{ tcp }}\n")) {
                         Ok(()) => self.installed = true,
@@ -243,6 +260,10 @@ impl SplitTcpNft {
 
     pub fn uninstall(&mut self) {
         if !self.enabled {
+            return;
+        }
+        if self.monitored {
+            self.installed = false;
             return;
         }
         if let Some(t) = &self.policy_table {

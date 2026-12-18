@@ -17,7 +17,8 @@ pub const USAGE: &str = concat!(
     "perekatd init --out DIR (--client-ip IP | --client-interface IFACE) --server-ip IP ",
     "--lan-interface IFACE --lan-cidr CIDR --server-interface IFACE ",
     "[--bittorrent-interface IFACE] [--egress-ip IP] [--server-endpoint IP] ",
-    "[--sni DOMAIN] [--dns IP:PORT] [--direct-dns IP:PORT]\n",
+    "[--sni DOMAIN] [--dns IP:PORT] [--direct-dns IP:PORT] ",
+    "[--ipv6-lan CIDR --ipv6-client IP --ipv6-server IP --ipv6-egress IP]\n",
     "perekatd install --config FILE"
 );
 
@@ -54,6 +55,10 @@ pub fn init(args: &[String]) -> Result<()> {
                     | "--sni"
                     | "--dns"
                     | "--direct-dns"
+                    | "--ipv6-lan"
+                    | "--ipv6-client"
+                    | "--ipv6-server"
+                    | "--ipv6-egress"
             )
             || opts.insert(option, pair[1].as_str()).is_some()
         {
@@ -64,6 +69,15 @@ pub fn init(args: &[String]) -> Result<()> {
         opts.get(key)
             .copied()
             .ok_or_else(|| format!("missing {key}\n{USAGE}"))
+    };
+    let ipv6 = if opts.keys().any(|key| key.starts_with("--ipv6-")) {
+        Some((
+            [arg("--ipv6-client")?, arg("--ipv6-server")?],
+            arg("--ipv6-lan")?,
+            arg("--ipv6-egress")?,
+        ))
+    } else {
+        None
     };
     let out = Path::new(arg("--out")?);
     let (client_ip, client_interface) = match (
@@ -160,6 +174,8 @@ pub fn init(args: &[String]) -> Result<()> {
     struct GeneratedNode<'a> {
         role: &'a str,
         tun: Value,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        floor_outer_mtu: Option<u16>,
         paths: [Value; 3],
         gateway: Value,
         enable_ip_forward: bool,
@@ -199,9 +215,17 @@ pub fn init(args: &[String]) -> Result<()> {
                 gre_path["gre_autopeer"] = true.into();
             }
             let tun_ips = ["10.77.0.1", "10.77.0.2"];
+            let mut tun = json!({"name":"pk0","local":tun_ips[i],"peer":tun_ips[1-i]});
+            if let Some((ips, lan, egress)) = ipv6 {
+                tun["ipv6"] = json!({"local":ips[i],"peer":ips[1-i],"lan":lan});
+                if !client {
+                    tun["ipv6"]["egress"] = egress.into();
+                }
+            }
             let cfg = GeneratedNode {
                 role,
-                tun: json!({"name":"pk0","local":tun_ips[i],"peer":tun_ips[1-i]}),
+                tun,
+                floor_outer_mtu: ipv6.map(|_| 1400),
                 paths: [quic, tls, gre_path],
                 gateway: if client {
                     json!({"mode":"client","lan_interface":lan,"source_cidr":cidr,"table_id":48060,"rule_priority":18060})
@@ -367,7 +391,9 @@ pub fn install(path: &Path) -> Result<()> {
     };
     check(&path)?;
     let cfg = Config::load(&path)?;
-    let forwarding = if cfg.gateway.is_some() {
+    let forwarding = if cfg.tun.ipv6.is_some() {
+        "ExecStartPre=/usr/sbin/sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1\n"
+    } else if cfg.gateway.is_some() {
         "ExecStartPre=/usr/sbin/sysctl -qw net.ipv4.ip_forward=1\n"
     } else {
         ""
@@ -424,8 +450,10 @@ WantedBy=multi-user.target
     let result = (|| -> Result<()> {
         let input = zeroize::Zeroizing::new(fs::read(&path)?);
         let mut json: Value = serde_json::from_slice(&input)?;
-        if let Some(stats) = json.get("stats_file").and_then(Value::as_str) {
-            check_install_stats(Path::new(stats), &tmp, &live)?;
+        for name in ["stats_file", "dashboard_history_file"] {
+            if let Some(stats) = json.get(name).and_then(Value::as_str) {
+                check_install_stats(Path::new(stats), &tmp, &live)?;
+            }
         }
         let mut copied = BTreeMap::new();
         copy_assets(&mut json, path.parent().unwrap(), &tmp, &mut copied)?;

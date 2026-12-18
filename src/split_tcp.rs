@@ -106,23 +106,59 @@ pub struct PathSnapshot {
 }
 
 pub struct SharedPathTable {
+    pub qos: Vec<Arc<crate::qos::Gate>>,
     paths: [PathSlotAtomic; MAX_PATHS],
     count: AtomicU8,
     primary_id: AtomicU8,
+    realtime_id: AtomicU8,
+    wan: bool,
+    realtime_ports: Vec<u16>,
     session_reset_epoch: AtomicU64,
     pool_repairs: AtomicU8,
+    pub scheduler_update: AtomicU8,
 }
 
 impl SharedPathTable {
     pub fn new(count: usize) -> Self {
         let count = count.min(MAX_PATHS) as u8;
         Self {
+            qos: Vec::new(),
             paths: std::array::from_fn(|_| PathSlotAtomic::default()),
             count: AtomicU8::new(count),
             primary_id: AtomicU8::new(0),
+            realtime_id: AtomicU8::new(u8::MAX),
+            wan: false,
+            realtime_ports: Vec::new(),
             session_reset_epoch: AtomicU64::new(0),
             pool_repairs: AtomicU8::new(0),
+            scheduler_update: AtomicU8::new(0),
         }
+    }
+
+    pub fn configure_classes(&mut self, wan: bool, ports: &[u16]) {
+        self.wan = wan;
+        self.realtime_ports = ports.to_vec();
+    }
+
+    fn realtime(&self, dst: Option<(Ipv4Addr, u16)>) -> bool {
+        dst.is_some_and(|(_, port)| self.realtime_ports.contains(&port))
+    }
+
+    pub fn set_realtime(&self, id: Option<u8>) {
+        self.realtime_id
+            .store(id.unwrap_or(u8::MAX), Ordering::Release);
+    }
+
+    fn wan_path(&self, dst: Option<(Ipv4Addr, u16)>) -> Option<u8> {
+        if !self.wan {
+            return None;
+        }
+        let path = if self.realtime(dst) {
+            &self.realtime_id
+        } else {
+            &self.primary_id
+        };
+        Some(path.load(Ordering::Acquire))
     }
 
     pub fn bump_session_reset_epoch(&self) {
@@ -133,6 +169,12 @@ impl SharedPathTable {
         if idx < MAX_PATHS {
             self.pool_repairs.fetch_or(1 << idx, Ordering::Release);
         }
+    }
+
+    // The first activation already bumps the reset counter. It does not
+    // change the peer, so preserve the original ring tags until failover.
+    pub(crate) fn peer_epoch(&self) -> u64 {
+        self.session_reset_epoch().saturating_sub(1)
     }
 
     fn session_reset_epoch(&self) -> u64 {
@@ -384,6 +426,13 @@ fn clone_runtime_config(cfg: &Config, live_paths: Option<Arc<SharedPathTable>>) 
             }
         }
         if let Some(peer) = p.peer {
+            if let std::net::IpAddr::V4(ip) = peer.ip() {
+                path_ips.push(ip);
+            }
+        }
+    }
+    if let Some(b) = &cfg.failover {
+        for peer in &b.peers {
             if let std::net::IpAddr::V4(ip) = peer.ip() {
                 path_ips.push(ip);
             }
@@ -774,6 +823,11 @@ impl MuxCore {
             self.observed_reset_epoch = current;
             self.reset_all_streams();
             if self.acl.role == Role::Client {
+                if current > 1 {
+                    self.local_boot_epoch = self.local_boot_epoch.wrapping_add(1).max(1);
+                    self.ccs = std::array::from_fn(|_| PathCc::new());
+                    self.pool_cut = [None; MAX_PATHS];
+                }
                 self.session_reset_acked = false;
                 self.session_reset_retries = 0;
                 self.next_session_reset_at = now;
@@ -835,7 +889,10 @@ impl MuxCore {
     }
 
     fn send_frame(&mut self, path_id: u8, bytes: &[u8]) -> bool {
-        if self.bridge.send(u64::from(path_id), bytes).is_ok() {
+        // The low byte selects the path. Queued frames from an old
+        // session must never be sealed for the next VPS.
+        let tag = (self.observed_reset_epoch.saturating_sub(1) << 8) | u64::from(path_id);
+        if self.bridge.send(tag, bytes).is_ok() {
             if usize::from(path_id) < MAX_PATHS {
                 self.counters.per_path_tx_bytes[usize::from(path_id)] += bytes.len() as u64;
             }
@@ -852,6 +909,18 @@ impl MuxCore {
         avoid_path: Option<u8>,
         is_retx: bool,
         now: Instant,
+    ) -> Option<(u8, usize)> {
+        self.pick_class_path(preferred, payload_need, avoid_path, is_retx, now, None)
+    }
+
+    fn pick_class_path(
+        &mut self,
+        preferred: &mut Option<u8>,
+        payload_need: usize,
+        avoid_path: Option<u8>,
+        is_retx: bool,
+        now: Instant,
+        wan: Option<u8>,
     ) -> Option<(u8, usize)> {
         let count = self.shared_paths.count();
         let min_chunk = payload_need.min(64).max(1);
@@ -880,6 +949,18 @@ impl MuxCore {
             }
         };
 
+        if let Some(path) = wan.filter(|&id| Some(id) != avoid_path && usize::from(id) < count) {
+            let id = usize::from(path);
+            let snap = self.shared_paths.snapshot(id);
+            if snap.state == 2 && usize::from(snap.payload_mtu) >= min_chunk {
+                // A full congestion window is backpressure, not a WAN failure.
+                if snap.tx_depth >= 192 || !cc_ready(&mut self.ccs, id, snap) {
+                    return None;
+                }
+                *preferred = Some(path);
+                return Some((path, usize::from(snap.payload_mtu)));
+            }
+        }
         if self.scheduler == SchedulerMode::PerFlow && avoid_path.is_none() {
             if let Some(pref_id) = *preferred {
                 let pid = usize::from(pref_id);
@@ -1284,9 +1365,14 @@ impl MuxCore {
                     continue;
                 }
                 let avoid = avoid_old.then_some(old_path);
-                let Some((new_path, mtu)) =
-                    self.pick_data_path(&mut pref, payload.len(), avoid, true, now)
-                else {
+                let Some((new_path, mtu)) = self.pick_class_path(
+                    &mut pref,
+                    payload.len(),
+                    avoid,
+                    true,
+                    now,
+                    self.shared_paths.wan_path(entry_rc.borrow().dst),
+                ) else {
                     break;
                 };
                 // A degraded path can still deliver its outstanding copy. Without loss
@@ -1490,13 +1576,32 @@ impl MuxCore {
                 continue;
             }
             let want = has_data.min(rwnd_rem);
-            let Some((path_id, mtu)) = self.pick_data_path(&mut pref, want, None, false, now)
-            else {
+            let Some((path_id, mtu)) = self.pick_class_path(
+                &mut pref,
+                want,
+                None,
+                false,
+                now,
+                self.shared_paths.wan_path(entry_rc.borrow().dst),
+            ) else {
                 self.tx_queue.push_back(id);
                 continue;
             };
             let aligned = common_mtu.filter(|&n| n <= mtu && mtu - n <= 2 * MP_DATA_HDR);
             let chunk_len = want.min(aligned.unwrap_or(mtu));
+            // Leave new bytes pending until eligible. Recovery and ACKs bypass pacing.
+            if chunk_len != 0
+                && !self.shared_paths.qos.is_empty()
+                && !self.shared_paths.realtime(entry_rc.borrow().dst)
+                && self
+                    .shared_paths
+                    .qos
+                    .get(usize::from(path_id))
+                    .is_some_and(|gate| !gate.take(now, chunk_len + MP_DATA_HDR, true))
+            {
+                self.tx_queue.push_back(id);
+                continue;
+            }
             let seq = self.alloc_tx_seq();
             // Commit the queue offset and FIN only after ring admission. A
             // blocked ring must leave the entire pending payload in place.
@@ -2490,6 +2595,12 @@ async fn run_local(
         let sleep_dur = {
             let now = Instant::now();
             let mut c = core.borrow_mut();
+            match c.shared_paths.scheduler_update.swap(0, Ordering::Acquire) {
+                1 => c.scheduler = SchedulerMode::Auto,
+                2 => c.scheduler = SchedulerMode::Stripe,
+                3 => c.scheduler = SchedulerMode::PerFlow,
+                _ => {}
+            }
             c.sync_session_epoch(now);
             loop {
                 rx_batch.clear();
@@ -2498,7 +2609,9 @@ async fn run_local(
                     break;
                 }
                 for frame in rx_batch.drain(..) {
-                    c.handle_inbound(&core, &frame.data, now);
+                    if frame.generation >> 8 == c.observed_reset_epoch.saturating_sub(1) {
+                        c.handle_inbound(&core, &frame.data, now);
+                    }
                     c.bridge.recycle(frame.data);
                 }
             }
@@ -2546,11 +2659,17 @@ async fn client_accept_loop(
         let (core, policy, egress) = (core.clone(), policy.clone(), egress.clone());
         tokio::task::spawn_local(async move {
             let _slot = slot;
-            let hint = matches!(peer.ip(),std::net::IpAddr::V4(client) if policy.direct_hint(client,dst_ip));
+            // With device rules, the SYN has already passed through nft.
+            // A later DNS grant must not reopen that decision.
+            let current = policy.latest().unwrap_or_else(|| policy.clone());
+            let hint = current.config.devices.is_empty()
+                && matches!(peer.ip(),std::net::IpAddr::V4(client) if policy.direct_hint(client,dst_ip));
+            let inspect = current.inspect_tls();
+            drop(current);
             if hint
                 || (dst_port == 443
-                    && !policy.config.direct_domains.is_empty()
-                    && crate::proxy::direct_tls(&stream, &policy).await)
+                    && inspect
+                    && matches!(peer.ip(),std::net::IpAddr::V4(client) if crate::proxy::direct_tls(&stream, &policy,client,dst_ip).await))
             {
                 if let Ok(mut out) = egress
                     .connect(true, SocketAddr::new(dst_ip.into(), dst_port))
@@ -2999,6 +3118,23 @@ fn entry_reset(core: &mut MuxCore, entry: &Rc<RefCell<StreamEntry>>, stream_id: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn realtime_class_is_independent_of_wan_selection() {
+        let mut table = SharedPathTable::new(2);
+        let game = Some((Ipv4Addr::LOCALHOST, 5202));
+        let bulk = Some((Ipv4Addr::LOCALHOST, 5201));
+        for wan in [false, true] {
+            table.configure_classes(wan, &[5202]);
+            table.set_summary(Some(0));
+            table.set_realtime(Some(1));
+            assert!(table.realtime(game));
+            assert!(!table.realtime(bulk));
+            assert!(!table.realtime(None));
+            assert_eq!(table.wan_path(game), wan.then_some(1));
+            assert_eq!(table.wan_path(bulk), wan.then_some(0));
+        }
+    }
+
     use super::*;
 
     #[test]

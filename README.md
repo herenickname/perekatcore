@@ -6,6 +6,15 @@ High-performance multipath encrypted VPN and Split-TCP gateway written in Rust f
 
 ---
 
+## Optional Linux features
+
+Existing IPv4 configurations need no new fields. See the [combined examples](docs/perekat/combine.md) and [verification procedure](docs/perekat/verification.md) in Russian.
+
+- Use [LAN device policies](docs/perekat/devices.md) and inspect decisions with `perekatd explain example.org --client 192.168.10.2 --config FILE --json`. Replace the configuration atomically and run `perekatd reload --config FILE` for [supported policy changes](docs/perekat/routing.md). Changing keys, endpoints or listeners requires a restart.
+- [Dual WAN](docs/perekat/wan.md) requires UDP over IPv4. Configure [pacing and destination MTU](docs/perekat/transport.md) on senders and [adaptive TLS pools](docs/perekat/tls.md) on clients.
+- For dual stack, add `--ipv6-lan fd10::/64 --ipv6-client fd77::1 --ipv6-server fd77::2 --ipv6-egress 2001:db8:3::1` to `init` with your own addresses. IPv6 uses the tunnel. Both IP families switch together on [VPS failover](docs/perekat/network.md). Applications may need to reconnect.
+- Keep the [dashboard and metrics](docs/perekat/panel.md) on loopback. [Gateway repair](docs/perekat/repair.md) monitors the running gateway. SIGTERM removes its rules. Use an independent firewall to prevent WAN fallback during planned downtime.
+
 ## Key Capabilities
 
 - **True Heterogeneous Multipath (4 Carrier Transports)**
@@ -165,7 +174,7 @@ The last command installs the executable and config under `/etc/perekat/installe
 
 ### Client dashboard
 
-Open [http://127.0.0.1:8787/](http://127.0.0.1:8787/) on the client to see path availability, receive and transmit rates derived from tunnel counters, DNS and Split-TCP statistics. The daemon keeps up to 15 minutes of samples in memory. Restarting clears the history. The dashboard works without `stats_file`.
+Open [http://127.0.0.1:8787/](http://127.0.0.1:8787/) on the client to see path availability, receive and transmit rates derived from tunnel counters, DNS and Split-TCP statistics. The daemon keeps 15 minutes of detailed samples and hour, day and week aggregates. Set a separate `dashboard_history_file` to restore aggregates after restart. The dashboard works without `stats_file`.
 
 A regular `cargo build` embeds the HTML, CSS and JavaScript in `perekatd` using `include_bytes!`. No Node.js or CDN is required.
 
@@ -321,7 +330,7 @@ The primary DNS upstream uses the tunnel. The direct upstream uses the WAN. Both
 
 Direct CIDRs and learned addresses use kernel forwarding. On previously unclassified destinations, Split-TCP checks TLS SNI on TCP/443 and `quic_queue` enables QUIC Initial classification on UDP/443. An unavailable name takes the tunnel. The optional `direct_gateway` is a spare LAN address on a managed macvlan with its own MAC and ARP settings. Reserve that address on the LAN. The generated server learns its GRE peer from authenticated QUIC/TLS carrier observations. GRE data requires IP protocol 47 along the path.
 
-The managed client reserves marks `0x504b01` and `0x504b02`, filters forwarded IPv6, and blocks `198.18.0.0/15` except for an explicit server endpoint. Its blackhole route survives an unclean exit. SIGTERM releases the owned rules and restores the ARP settings. The status output includes snapshot age, carrier peers, DNS and SOCKS listener addresses.
+The managed client reserves marks `0x504b01` and `0x504b02`, blocks forwarded IPv6 by default, and blocks `198.18.0.0/15` except for an explicit server endpoint. Its blackhole route survives an unclean exit. SIGTERM releases the owned rules and restores the ARP settings. The status output includes snapshot age, carrier peers, DNS and SOCKS listener addresses.
 
 ### Route BitTorrent through a separate server interface
 

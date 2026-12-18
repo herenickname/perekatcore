@@ -1,11 +1,11 @@
 //! Connected IPv4 GREv0 carrier. Linux owns the outer IP header and enforces DF.
 use super::*;
+use crate::gre_lane::{
+    decode_with_lane, encode_steered_prefix, HEADER_PLAIN as HEADER, STEERED_PREFIX_LEN,
+};
 use crate::gre_seal::Envelope;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::Mutex;
-
-/// Local experimental EtherType for a complete authenticated Perekat record.
-const HEADER: [u8; 4] = [0, 0, 0x88, 0xb5];
 
 pub struct GreSocket {
     fd: OwnedFd,
@@ -132,10 +132,18 @@ impl GreSocket {
     }
 
     pub fn payload<'a>(&self, packet: &'a [u8], from: SocketAddr) -> Option<&'a [u8]> {
+        self.payload_with_lane(packet, from).map(|(p, _)| p)
+    }
+
+    pub fn payload_with_lane<'a>(
+        &self,
+        packet: &'a [u8],
+        from: SocketAddr,
+    ) -> Option<(&'a [u8], Option<u8>)> {
         if from.ip() != IpAddr::V4(self.peer) {
             return None;
         }
-        decode(packet, self.peer, self.local)
+        decode_with_lane(packet, self.peer, self.local)
     }
 
     /// On a protected link never pass a legacy frame or damaged ciphertext to
@@ -146,11 +154,24 @@ impl GreSocket {
         from: SocketAddr,
         scratch: &'a mut Vec<u8>,
     ) -> Option<&'a [u8]> {
-        let wire = self.payload(packet, from)?;
-        match &self.sealed {
-            Some(sealed) => sealed.envelope.open(wire, scratch),
-            None => Some(wire),
-        }
+        self.open_payload_with_lane(packet, from, scratch)
+            .map(|(p, _)| p)
+    }
+
+    /// Open a GRE payload and report which ECMP lane (`None` = plain `0x88b5`,
+    /// `Some(id)` = steered `0x0800` + 20-byte inner IPv4) carried it.
+    pub fn open_payload_with_lane<'a>(
+        &self,
+        packet: &'a [u8],
+        from: SocketAddr,
+        scratch: &'a mut Vec<u8>,
+    ) -> Option<(&'a [u8], Option<u8>)> {
+        let (wire, lane) = self.payload_with_lane(packet, from)?;
+        let opened = match &self.sealed {
+            Some(sealed) => sealed.envelope.open(wire, scratch)?,
+            None => wire,
+        };
+        Some((opened, lane))
     }
 
     pub fn receive(&self, out: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
@@ -173,21 +194,41 @@ impl GreSocket {
     }
 
     pub fn send(&self, wire: &[u8], peer: SocketAddr, dscp: Option<u8>) -> io::Result<usize> {
+        self.send_with_lane(wire, peer, dscp, None)
+    }
+
+    pub fn send_with_lane(
+        &self,
+        wire: &[u8],
+        peer: SocketAddr,
+        dscp: Option<u8>,
+        lane: Option<u8>,
+    ) -> io::Result<usize> {
         if peer != self.peer() || dscp.is_some_and(|v| v > 63) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         if let Some(sealed) = &self.sealed {
             let mut tx = sealed.tx()?;
             sealed.envelope.seal(wire, &mut tx.records[0])?;
-            self.send_encoded(&tx.records[0], dscp)?;
+            self.send_encoded(&tx.records[0], dscp, lane)?;
         } else {
-            self.send_encoded(wire, dscp)?;
+            self.send_encoded(wire, dscp, lane)?;
         }
         Ok(wire.len())
     }
 
-    fn send_encoded(&self, wire: &[u8], dscp: Option<u8>) -> io::Result<()> {
-        let mut pieces = [iov(&HEADER), iov(wire)];
+    fn send_encoded(&self, wire: &[u8], dscp: Option<u8>, lane: Option<u8>) -> io::Result<()> {
+        let steered = match lane {
+            Some(id) => {
+                Some(encode_steered_prefix(id, wire.len()).ok_or(io::ErrorKind::InvalidInput)?)
+            }
+            None => None,
+        };
+        let prefix: &[u8] = match &steered {
+            Some(p) => p,
+            None => &HEADER,
+        };
+        let mut pieces = [iov(prefix), iov(wire)];
         // SAFETY: a zeroed msghdr represents no address/control. Both iovecs and the
         // aligned optional TOS cmsg stay live and are read-only during sendmsg.
         let mut h: libc::msghdr = unsafe { mem::zeroed() };
@@ -216,13 +257,22 @@ impl GreSocket {
         if n < 0 {
             return Err(io::Error::last_os_error());
         }
-        if n as usize != HEADER.len() + wire.len() {
+        if n as usize != prefix.len() + wire.len() {
             return Err(io::ErrorKind::WriteZero.into());
         }
         Ok(())
     }
 
     pub fn send_batch(&self, records: &[&[u8]], peer: SocketAddr) -> io::Result<usize> {
+        self.send_batch_with_lane(records, peer, None)
+    }
+
+    pub fn send_batch_with_lane(
+        &self,
+        records: &[&[u8]],
+        peer: SocketAddr,
+        lane: Option<u8>,
+    ) -> io::Result<usize> {
         if peer != self.peer() || records.is_empty() || records.len() > super::super::TX_BATCH {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -235,17 +285,27 @@ impl GreSocket {
             for (slot, wire) in encoded.iter_mut().zip(tx.records.iter()) {
                 *slot = wire;
             }
-            return self.send_batch_encoded(&encoded[..records.len()]);
+            return self.send_batch_encoded(&encoded[..records.len()], lane);
         }
-        self.send_batch_encoded(records)
+        self.send_batch_encoded(records, lane)
     }
 
-    fn send_batch_encoded(&self, records: &[&[u8]]) -> io::Result<usize> {
+    fn send_batch_encoded(&self, records: &[&[u8]], lane: Option<u8>) -> io::Result<usize> {
+        let mut prefixes = [[0u8; STEERED_PREFIX_LEN]; super::super::TX_BATCH];
         // SAFETY: all unpopulated C header fields are valid null/zero values.
         // Each submitted datagram has two initialized, synchronous read-only iovecs.
         let mut data = [[iov(&HEADER), iov(&[])]; super::super::TX_BATCH];
         let mut msgs: [libc::mmsghdr; super::super::TX_BATCH] = unsafe { mem::zeroed() };
-        for ((entry, msg), wire) in data.iter_mut().zip(&mut msgs).zip(records) {
+        for (((entry, msg), prefix), wire) in data
+            .iter_mut()
+            .zip(&mut msgs)
+            .zip(&mut prefixes)
+            .zip(records)
+        {
+            if let Some(id) = lane {
+                *prefix = encode_steered_prefix(id, wire.len()).ok_or(io::ErrorKind::InvalidInput)?;
+                entry[0] = iov(prefix);
+            }
             entry[1] = iov(wire);
             msg.msg_hdr.msg_iov = entry.as_mut_ptr();
             msg.msg_hdr.msg_iovlen = 2;
@@ -271,23 +331,9 @@ fn iov(data: &[u8]) -> libc::iovec {
     }
 }
 
+#[cfg(test)]
 fn decode(packet: &[u8], peer: Ipv4Addr, local: Ipv4Addr) -> Option<&[u8]> {
-    if packet.len() < 25
-        || packet[0] >> 4 != 4
-        || packet[9] != libc::IPPROTO_GRE as u8
-        || usize::from(u16::from_be_bytes([packet[2], packet[3]])) != packet.len()
-        || u16::from_be_bytes([packet[6], packet[7]]) & 0x3fff != 0
-        || packet[12..16] != peer.octets()
-        || packet[16..20] != local.octets()
-    {
-        return None;
-    }
-    let header = usize::from(packet[0] & 15) * 4;
-    if header < 20 || packet.get(header..header + 4)? != HEADER {
-        return None;
-    }
-    let record = packet.get(header + 4..)?;
-    (!record.is_empty()).then_some(record)
+    decode_with_lane(packet, peer, local).map(|(p, _)| p)
 }
 
 #[cfg(test)]

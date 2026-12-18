@@ -22,6 +22,7 @@
         <a href="#paths">Каналы</a>
         <a href="#services">Сервисы</a>
         <a href="#events">События</a>
+        <a href="#diagnostics">Диагностика</a>
       </nav>
       <div class="live">
         <span class="dot"></span><span id="feed" role="status">Подключение</span>
@@ -36,6 +37,16 @@
   <main class="wrap">
     <noscript>Для просмотра графиков включите JavaScript.</noscript>
     <p id="notice" role="status">Ожидаем первый снимок клиента…</p>
+    <section id="diagnostics" hidden>
+      <h1>Диагностика</h1>
+      <p>Прогноз для нового соединения. Без DNS-запроса и проверки открытых соединений.</p>
+      <div id="lookup">
+        <label>IPv4 клиента<input id="client-ip" autocomplete="off" spellcheck="false" maxlength="15" placeholder="192.168.1.5"></label>
+        <label>Домен или IPv4<input id="destination" autocomplete="off" spellcheck="false" maxlength="254" placeholder="example.org"></label>
+        <button id="explain">Проверить</button>
+      </div>
+      <pre id="forecast" role="status"></pre>
+    </section>
     <section id="overview" hidden>
       <div class="hero">
         <div>
@@ -57,11 +68,17 @@
         <div class="modes" aria-label="Показатель">
           <button data-mode="speed" aria-pressed="true">Трафик</button>
           <button data-mode="rtt" aria-pressed="false">Задержка</button>
+          <button data-mode="jitter" aria-pressed="false">Джиттер</button>
+          <button id="qos-mode" data-mode="queue" aria-pressed="false" hidden>Очередь QoS</button>
+          <button data-mode="loss" aria-pressed="false">Потери</button>
         </div>
         <div class="ranges" aria-label="Интервал графика">
           <button data-range="1" aria-pressed="true">1 мин</button>
           <button data-range="5" aria-pressed="false">5 мин</button>
           <button data-range="15" aria-pressed="false">15 мин</button>
+          <button data-range="60" aria-pressed="false">1 час</button>
+          <button data-range="1440" aria-pressed="false">Сутки</button>
+          <button data-range="10080" aria-pressed="false">7 дней</button>
         </div>
       </div>
       <div class="metrics" id="metrics"></div>
@@ -71,10 +88,13 @@
         <div id="tooltip" hidden></div>
         <p id="empty-chart" hidden></p>
       </div>
+      <div id="quality"></div>
+      <a href="/api/report" download="perekat.json">Скачать обезличенный отчёт ↓</a>
     </section>
     <section id="channels" hidden>
       <div class="section-title"><h2>Каналы</h2><a href="#paths">Подробнее <span>↗</span></a></div>
       <div id="path-list"></div>
+      <div id="lan"></div>
     </section>
     <section id="services" hidden>
       <div class="title-row"><h1>Сервисы</h1><span>С запуска клиента</span></div>

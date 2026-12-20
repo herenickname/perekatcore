@@ -15,6 +15,8 @@ use std::{
 };
 
 const SHORT_CID_LEN: usize = 4;
+const MTU_BLACK_HOLE_COOLDOWN: Duration = Duration::from_secs(2);
+const MTU_REDISCOVERY_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum CongestionControl {
@@ -86,7 +88,11 @@ fn settings(
     endpoint.cid_generator(|| Box::new(ShortCidGenerator));
     endpoint.max_udp_payload_size(payload).map_err(invalid)?;
     let mut discover = MtuDiscoveryConfig::default();
-    discover.upper_bound(payload).minimum_change(1);
+    discover
+        .upper_bound(payload)
+        .minimum_change(1)
+        .black_hole_cooldown(MTU_BLACK_HOLE_COOLDOWN)
+        .interval(MTU_REDISCOVERY_INTERVAL);
     let mut transport = TransportConfig::default();
     transport
         .min_mtu(1200)
@@ -273,4 +279,25 @@ pub fn server_configuration_with_cc_alpns(
     let mut server = quinn::ServerConfig::with_crypto(Arc::new(crypto));
     server.transport_config(transport);
     Ok((config, server))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn mtu_blackhole_recovery_timers_are_bounded() {
+        assert!(MTU_BLACK_HOLE_COOLDOWN <= Duration::from_secs(5));
+        assert!(MTU_REDISCOVERY_INTERVAL <= Duration::from_secs(120));
+    }
+
+    #[test]
+    fn settings_builds_valid_v4_and_v6_configs_and_rejects_below_quic_min() {
+        let v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
+        let v6 = SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0);
+        assert!(settings(v4, 1500, 1024 * 1024, 1024 * 1024, CongestionControl::Bbr).is_ok());
+        assert!(settings(v6, 1500, 1024 * 1024, 1024 * 1024, CongestionControl::Cubic).is_ok());
+        assert!(settings(v4, 1220, 1024 * 1024, 1024 * 1024, CongestionControl::Bbr).is_err());
+    }
 }

@@ -1446,8 +1446,15 @@ impl Engine {
             match e.raw_os_error() {
                 Some(libc::EMSGSIZE) => {
                     let outer = inner_len + usize::from(self.sockets[id].overhead);
-                    if let Ok(size) = u16::try_from(outer) {
-                        let _ = self.policy.too_large(key, size, now);
+                    if let Ok(mut size) = u16::try_from(outer) {
+                        if matches!(self.sockets[id].carrier, Some(CarrierLink::Quic(_))) {
+                            if let Some(route) = self.policy.route(key, now) {
+                                size = size.max(route.outer_l3);
+                            }
+                        }
+                        if self.policy.too_large(key, size, now).is_ok() {
+                            let _ = self.refresh_mtu(now);
+                        }
                     }
                 }
                 Some(libc::ENETDOWN | libc::ENETUNREACH | libc::ENODEV | libc::EADDRNOTAVAIL) => {
@@ -1670,6 +1677,7 @@ impl Engine {
         {
             self.prev_session = None;
         }
+        let mut mtu_changed = false;
         for index in 0..self.carrier_ids.len() {
             let id = self.carrier_ids[index];
             self.sync_carrier(id, now)?;
@@ -1678,9 +1686,13 @@ impl Engine {
                     if let Some(route) = self.policy.route(key, now).filter(|r| r.outer_l3 > limit)
                     {
                         self.policy.too_large(key, route.outer_l3, now)?;
+                        mtu_changed = true;
                     }
                 }
             }
+        }
+        if mtu_changed {
+            self.refresh_mtu(now)?;
         }
         if now >= self.next_probe && self.standby.is_some() {
             self.check_failover(now, plain, wire)?;
@@ -4963,10 +4975,27 @@ impl Engine {
             }
             self.migration_selection(selected, now);
         }
-        let mtu = selected.map_or(
+        let selected_mtu = selected.map_or(
             self.cfg.floor_outer_mtu - self.cfg.largest_overhead(),
             |r| self.logical_mtu(r, now),
         );
+        let mtu = if selected_mtu < perekat_path_policy::QUIC_SAFE_INNER_MTU {
+            let fallback = (0..self.sockets.len())
+                .filter(|&id| {
+                    !self.sockets[id].link_down && self.sockets[id].binding.remote().is_some()
+                })
+                .filter_map(|id| self.policy.key(id as PathId))
+                .filter_map(|key| {
+                    self.usable_route(key, now)
+                        .or_else(|| self.policy.route(key, now))
+                })
+                .map(|r| self.logical_mtu(r, now))
+                .max()
+                .unwrap_or(selected_mtu);
+            selected_mtu.max(fallback)
+        } else {
+            selected_mtu
+        };
         if self.cfg.tun.ipv6.is_none() && mtu != self.tun.mtu() {
             let decreased = mtu < self.tun.mtu();
             self.tun.set_mtu(mtu)?;

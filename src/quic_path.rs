@@ -1213,6 +1213,10 @@ async fn forward_multi(
                     Ok(()) => counts.tx_records += 1,
                     Err(quinn::SendDatagramError::TooLarge) => {
                         counts.dropped_oversize += 1;
+                        shared.max_datagram.store(
+                            primary.conn.max_datagram_size().unwrap_or(0),
+                            Ordering::Release,
+                        );
                     }
                     Err(_) => {
                         if let Some(sec) = secondary.take() {
@@ -1480,6 +1484,10 @@ async fn forward_multi(
                                 Ok(()) => counts.tx_records += 1,
                                 Err(quinn::SendDatagramError::TooLarge) => {
                                     counts.dropped_oversize += 1;
+                                    shared.max_datagram.store(
+                                        primary.conn.max_datagram_size().unwrap_or(0),
+                                        Ordering::Release,
+                                    );
                                 }
                                 Err(_) => {
                                     if let Some(sec) = secondary.take() {
@@ -1504,7 +1512,13 @@ async fn forward_multi(
                 pending = None;
                 match result {
                     Ok(()) => counts.tx_records += 1,
-                    Err(quinn::SendDatagramError::TooLarge) => counts.dropped_oversize += 1,
+                    Err(quinn::SendDatagramError::TooLarge) => {
+                        counts.dropped_oversize += 1;
+                        shared.max_datagram.store(
+                            primary.conn.max_datagram_size().unwrap_or(0),
+                            Ordering::Release,
+                        );
+                    }
                     Err(_) => {
                         if let Some(sec) = secondary.take() {
                             primary = sec;

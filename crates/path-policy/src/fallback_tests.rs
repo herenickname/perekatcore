@@ -182,3 +182,131 @@ fn long_stable_rtt_allows_single_path_before_and_after_parallel_qualification() 
     probes.receipt(&mut p, k, 1500, 1100, 600);
     assert_eq!(p.parallel_route(k, probes.at(1800)).unwrap().outer_l3, 1500);
 }
+
+#[test]
+fn narrow_collapsed_path_yields_immediately_to_full_mtu_path_until_recovered() {
+    let mut p = Policy::new(Config::new(1200, 48), 1).unwrap();
+    let mut probes = Probes::new();
+    let quic = p
+        .add_path_with_overhead(0, 1500, Delivery::Datagram, 56)
+        .unwrap();
+    let gre = p
+        .add_path_with_overhead(1, 1500, Delivery::Datagram, 44)
+        .unwrap();
+
+    // Both start wide; lower-latency QUIC wins.
+    probes.receipt(&mut p, quic, 1500, 0, 30);
+    probes.receipt(&mut p, gre, 1500, 0, 40);
+    assert_eq!(
+        p.select(TrafficClass::Bulk, probes.at(50)).unwrap().key,
+        quic
+    );
+    assert_eq!(
+        p.select(TrafficClass::Realtime, probes.at(50)).unwrap().key,
+        quic
+    );
+
+    // QUIC collapses via too_large and re-proves only floor/1222 (< 1280 inner).
+    let quic = p.too_large(quic, 1500, probes.at(100)).unwrap();
+    assert_eq!(
+        p.select(TrafficClass::Bulk, probes.at(100)).unwrap().key,
+        gre
+    );
+    assert_eq!(
+        p.select(TrafficClass::Realtime, probes.at(100)).unwrap().key,
+        gre
+    );
+
+    // Even well past min_dwell and bulk_hold, a faster narrow (< 1280) path
+    // must not preempt a healthy full-MTU path.
+    for sec in 0..8u64 {
+        let base = 200 + sec * 1000;
+        probes.receipt(&mut p, quic, 1200, base, 30);
+        probes.receipt(&mut p, quic, 1222, base + 200, 30);
+        probes.receipt(&mut p, gre, 1500, base, 40);
+        let check = probes.at(base + 300);
+        assert!(p.route(quic, check).unwrap().inner_mtu < QUIC_SAFE_INNER_MTU);
+        assert_eq!(p.select(TrafficClass::Bulk, check).unwrap().key, gre);
+        assert_eq!(p.select(TrafficClass::Realtime, check).unwrap().key, gre);
+    }
+
+    // Once QUIC recovers >= QUIC_SAFE_INNER_MTU (1336 - 56 = 1280), it becomes
+    // eligible again and wins back after the hold interval.
+    probes.receipt(&mut p, quic, 1336, 9000, 30);
+    probes.receipt(&mut p, gre, 1500, 9000, 40);
+    assert_eq!(
+        p.route(quic, probes.at(9050)).unwrap().inner_mtu,
+        QUIC_SAFE_INNER_MTU
+    );
+    assert_eq!(
+        p.select(TrafficClass::Bulk, probes.at(9050)).unwrap().key,
+        gre
+    );
+    assert_eq!(
+        p.select(TrafficClass::Realtime, probes.at(9050)).unwrap().key,
+        gre
+    );
+    for sec in 10..12u64 {
+        let base = sec * 1000;
+        probes.receipt(&mut p, quic, 1336, base, 30);
+        probes.receipt(&mut p, gre, 1500, base, 40);
+    }
+    assert_eq!(
+        p.select(TrafficClass::Realtime, probes.at(11200))
+            .unwrap()
+            .key,
+        quic
+    );
+    for sec in 12..16u64 {
+        let base = sec * 1000;
+        probes.receipt(&mut p, quic, 1336, base, 30);
+        probes.receipt(&mut p, gre, 1500, base, 40);
+    }
+    assert_eq!(
+        p.select(TrafficClass::Bulk, probes.at(15200)).unwrap().key,
+        quic
+    );
+
+    // Last-resort fallback: if no wide path exists, a narrow path is still usable.
+    let quic = p.too_large(quic, 1336, probes.at(16000)).unwrap();
+    probes.receipt(&mut p, quic, 1200, 16010, 30);
+    let _ = p.hard_down(gre).unwrap();
+    let only = p.select(TrafficClass::Bulk, probes.at(16050)).unwrap();
+    assert_eq!(only.key, quic);
+    assert!(only.inner_mtu < QUIC_SAFE_INNER_MTU);
+}
+
+#[test]
+fn fast_route_prefers_full_mtu_standby_over_collapsed_narrow_standby() {
+    let mut cfg = Config::new(1200, 48);
+    cfg.fast_realtime = true;
+    cfg.shared_fast_path = true;
+    let mut p = Policy::new(cfg, 1).unwrap();
+    let mut probes = Probes::new();
+    let active = p.add_path(0, 1500).unwrap();
+    let narrow = p.add_path(1, 1500).unwrap();
+    let wide = p.add_path(2, 1500).unwrap();
+
+    probes.receipt(&mut p, active, 1500, 0, 20);
+    probes.receipt(&mut p, narrow, 1200, 0, 10);
+    probes.receipt(&mut p, wide, 1500, 0, 30);
+    assert_eq!(
+        p.select(TrafficClass::Bulk, probes.at(40)).unwrap().key,
+        active
+    );
+
+    // Warm fast-health on active path, then fail it while both standbys respond.
+    for sent in [60, 80, 100] {
+        probes.short(&mut p, active, sent, Some(20));
+    }
+    for sent in [140, 160] {
+        probes.short(&mut p, active, sent, None);
+        probes.short(&mut p, narrow, sent, Some(10));
+        probes.short(&mut p, wide, sent, Some(30));
+    }
+    let failed = probes.at(260);
+    assert!(p.route(narrow, failed).unwrap().inner_mtu < QUIC_SAFE_INNER_MTU);
+    assert!(p.route(wide, failed).unwrap().inner_mtu >= QUIC_SAFE_INNER_MTU);
+    assert_eq!(p.select(TrafficClass::Bulk, failed).unwrap().key, wide);
+    assert_eq!(p.fast_switches(), 1);
+}

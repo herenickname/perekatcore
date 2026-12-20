@@ -30,6 +30,9 @@ pub enum Delivery {
 
 pub const MAX_PATHS: usize = 8;
 pub const MAX_PROBES_PER_PATH: usize = 16;
+/// Minimum inner MTU needed to carry standard RFC 9000 QUIC / HTTP/3 packets
+/// (1200-1252 B UDP payload + IP/UDP headers) and IPv6 without DF drops.
+pub const QUIC_SAFE_INNER_MTU: u16 = 1280;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PathKey {
@@ -1007,7 +1010,7 @@ impl Policy {
                     p.route(now, &self.cfg)?,
                 ))
             })
-            .min_by_key(|(cost, r)| (*cost, r.key.id))
+            .min_by_key(|(cost, r)| (r.inner_mtu < QUIC_SAFE_INNER_MTU, *cost, r.key.id))
             .map(|(_, r)| r)
     }
 
@@ -1038,7 +1041,7 @@ impl Policy {
                     p.route(now, &self.cfg)?,
                 ))
             })
-            .min_by_key(|(cost, r)| (*cost, r.key.id))?;
+            .min_by_key(|(cost, r)| (r.inner_mtu < QUIC_SAFE_INNER_MTU, *cost, r.key.id))?;
         let old = self.paths.get_mut(&active.id)?;
         old.fast.as_deref_mut()?.sidelined = Some(now);
         old.multipath.withdraw_size(now);
@@ -1129,10 +1132,18 @@ impl Policy {
             && self.paths.values().any(|p| {
                 p.route(now, c).is_some() && p.fast.as_deref().is_none_or(|f| !f.is_sidelined(now))
             });
-        let usable = |p: &Path| {
+        let base_usable = |p: &Path| {
             p.route(now, c).is_some()
                 && (!skip_sidelined || p.fast.as_deref().is_none_or(|f| !f.is_sidelined(now)))
         };
+        let is_wide = |p: &Path| {
+            p.route(now, c)
+                .is_some_and(|r| r.inner_mtu >= QUIC_SAFE_INNER_MTU)
+        };
+        // Avoid selecting a path whose MTU collapsed below QUIC/IPv6 minimum
+        // (e.g. during a QUIC PLPMTUD blackhole) whenever a full-MTU path is live.
+        let has_wide = self.paths.values().any(|p| base_usable(p) && is_wide(p));
+        let usable = |p: &Path| base_usable(p) && (!has_wide || is_wide(p));
         let sel = match class {
             TrafficClass::Bulk => &mut self.bulk,
             TrafficClass::Realtime => &mut self.realtime,

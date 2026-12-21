@@ -31,6 +31,9 @@ pub struct PathCc {
     epoch_delivered: u64,
     epoch_losses: u32,
     epoch_acks: u32,
+    consecutive_losses: u32,
+    last_ack_at: Option<Instant>,
+    last_loss_decay_at: Option<Instant>,
     loss_ratio: f64,
     loss_sample_at: Option<Instant>,
     rt_prop: Option<(Duration, Instant)>,
@@ -62,6 +65,9 @@ impl PathCc {
             epoch_delivered: 0,
             epoch_losses: 0,
             epoch_acks: 0,
+            consecutive_losses: 0,
+            last_ack_at: None,
+            last_loss_decay_at: None,
             loss_ratio: 0.0,
             loss_sample_at: None,
             rt_prop: None,
@@ -212,6 +218,9 @@ impl PathCc {
     pub fn on_ack(&mut self, retired_bytes: usize, delivered_bytes: u64, rtt: Option<Duration>, now: Instant) {
         self.inflight_bytes = self.inflight_bytes.saturating_sub(retired_bytes);
         self.epoch_acks = self.epoch_acks.saturating_add(1);
+        self.consecutive_losses = 0;
+        self.last_ack_at = Some(now);
+        self.last_loss_decay_at = None;
         self.epoch_delivered = self.epoch_delivered.saturating_add(delivered_bytes);
 
         if let Some(sample) = rtt {
@@ -305,9 +314,40 @@ impl PathCc {
         }
     }
 
-    pub fn on_loss(&mut self, lost_bytes: usize, _now: Instant) {
+    pub fn on_loss(&mut self, lost_bytes: usize, now: Instant) {
         self.inflight_bytes = self.inflight_bytes.saturating_sub(lost_bytes);
         self.epoch_losses = self.epoch_losses.saturating_add(1);
+        self.consecutive_losses = self.consecutive_losses.saturating_add(1);
+        // When losses persist across multiple RTT rounds with zero ACKs
+        // (e.g. a blackholed carrier or silent peer), decay the bandwidth
+        // estimate so pacing cannot stay pinned at the prior peak rate.
+        let round_min = self.srtt().max(Duration::from_millis(25));
+        let quiet_since = self
+            .last_loss_decay_at
+            .or(self.last_ack_at)
+            .or(self.epoch_start)
+            .unwrap_or(now);
+        let min_wait = if self.last_loss_decay_at.is_some() {
+            round_min
+        } else {
+            round_min.saturating_mul(2)
+        };
+        if self.consecutive_losses >= 8
+            && now.saturating_duration_since(quiet_since) >= min_wait
+        {
+            self.seeded = false;
+            self.loss_ratio = self.loss_ratio * 0.5 + 0.5;
+            self.loss_sample_at = Some(now);
+            for slot in &mut self.btl_bw_slots {
+                *slot = (*slot * 0.5).max(MIN_RATE_BPS);
+            }
+            self.phase = CcPhase::Drain;
+            self.last_loss_decay_at = Some(now);
+            self.epoch_start = Some(now);
+            self.epoch_delivered = 0;
+            self.epoch_losses = 0;
+            self.epoch_acks = 0;
+        }
     }
 }
 
@@ -429,5 +469,29 @@ mod tests {
             measured < 10_000_000.0 && measured > 5_000_000.0,
             "initial 60 MB/s seed leaked into loaded link estimate: {measured}"
         );
+    }
+
+    #[test]
+    fn sustained_losses_without_acks_decay_btl_bw_and_pacing_rate() {
+        let mut cc = PathCc::new();
+        let t0 = Instant::now();
+        cc.on_ack(1440, 200_000, Some(Duration::from_millis(30)), t0);
+        let peak = cc.btl_bw_bytes_per_sec();
+        assert!(peak >= 50_000_000.0);
+
+        // Simulate 10 rounds of pure timeouts with zero ACKs.
+        for round in 1..=10u64 {
+            let now = t0 + Duration::from_millis(round * 60);
+            for _ in 0..8 {
+                cc.on_send(1440, now);
+                cc.on_loss(1440, now);
+            }
+        }
+        assert!(
+            cc.btl_bw_bytes_per_sec() <= MIN_RATE_BPS * 2.0,
+            "btl_bw stayed pinned at {} despite sustained ACK-less loss",
+            cc.btl_bw_bytes_per_sec()
+        );
+        assert!(cc.pacing_rate_bytes_per_sec() < peak * 0.05);
     }
 }

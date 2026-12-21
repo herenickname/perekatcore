@@ -43,6 +43,11 @@ const BACKUP_ACK_BYTES: u64 = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const OPENING_TIMEOUT: Duration = Duration::from_secs(12);
 const CLOSED_STREAM_SLOTS: usize = 4096;
+const UNKNOWN_RESET_SLOTS: usize = 1024;
+const UNKNOWN_RESET_COOLDOWN: Duration = Duration::from_millis(100);
+const MAX_CHUNK_RTO: Duration = Duration::from_secs(4);
+const MAX_CHUNK_RETRANSMITS: u8 = 12;
+const RTO_PROBE_LIMIT: usize = 2;
 const HALF_CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
 const FIN_FAST_RETRIES: u8 = 20;
 const FIN_BACKOFF: Duration = Duration::from_millis(300);
@@ -551,6 +556,13 @@ struct ClosedStream {
     received_fin: Option<u64>,
 }
 
+#[derive(Clone, Copy)]
+struct UnknownResetRecord {
+    id: u32,
+    at: Instant,
+    attempts: u8,
+}
+
 struct StreamEntry {
     id: u32,
     tcp: Option<Rc<TcpStream>>,
@@ -773,6 +785,7 @@ struct MuxCore {
     next_session_reset_at: Instant,
     streams: HashMap<u32, Rc<RefCell<StreamEntry>>>,
     closed: Vec<Option<ClosedStream>>,
+    unknown_resets: Vec<Option<UnknownResetRecord>>,
     tx_queue: VecDeque<u32>,
     ctrl_out: VecDeque<(u8, Vec<u8>)>,
     tx_wake: Rc<Notify>,
@@ -783,6 +796,7 @@ struct MuxCore {
 impl MuxCore {
     fn reset_all_streams(&mut self) {
         self.closed.clear();
+        self.unknown_resets.clear();
         self.ctrl_out.clear();
         let entries: Vec<Rc<RefCell<StreamEntry>>> = self.streams.drain().map(|(_, v)| v).collect();
         self.tx_queue.clear();
@@ -890,6 +904,59 @@ impl MuxCore {
             }
         }
         best.map_or(primary.min(count.saturating_sub(1) as u8), |(_, id)| id)
+    }
+
+    fn best_control_path_with_hint(&self, attempt: u8) -> u8 {
+        let primary = self.best_control_path();
+        if attempt == 0 {
+            return primary;
+        }
+        let count = self.shared_paths.count();
+        let mut healthy = [0u8; MAX_PATHS];
+        let mut n = 0usize;
+        for id in 0..count {
+            if self.shared_paths.snapshot(id).state == 2 {
+                healthy[n] = id as u8;
+                n += 1;
+            }
+        }
+        if n <= 1 {
+            return primary;
+        }
+        let start = healthy[..n]
+            .iter()
+            .position(|&id| id == primary)
+            .unwrap_or(0);
+        healthy[(start + usize::from(attempt)) % n]
+    }
+
+    fn maybe_send_unknown_reset(&mut self, stream_id: u32, reason: u8, now: Instant) {
+        if self.ctrl_out.len() >= 1024 {
+            return;
+        }
+        if self.unknown_resets.is_empty() {
+            self.unknown_resets.resize(UNKNOWN_RESET_SLOTS, None);
+        }
+        let slot = &mut self.unknown_resets[stream_id as usize % UNKNOWN_RESET_SLOTS];
+        let attempts = match *slot {
+            Some(prev) if prev.id == stream_id => {
+                if now.saturating_duration_since(prev.at) < UNKNOWN_RESET_COOLDOWN {
+                    return;
+                }
+                prev.attempts.saturating_add(1)
+            }
+            _ => 0,
+        };
+        *slot = Some(UnknownResetRecord {
+            id: stream_id,
+            at: now,
+            attempts,
+        });
+        let mut buf = [0u8; 16];
+        if let Some(n) = encode_reset(&mut buf, stream_id, reason) {
+            let path = self.best_control_path_with_hint(attempts);
+            self.queue_ctrl(path, buf[..n].to_vec());
+        }
     }
 
     fn alloc_tx_seq(&mut self) -> u32 {
@@ -1153,6 +1220,15 @@ impl MuxCore {
         }
     }
 
+    fn chunk_rto(&self, path_id: u8, retransmits: u8) -> Duration {
+        let base = self.next_rto_for_path(path_id);
+        if retransmits == 0 {
+            return base;
+        }
+        base.saturating_mul(1u32 << retransmits.min(6))
+            .min(MAX_CHUNK_RTO)
+    }
+
     fn any_healthy_path(&self) -> bool {
         let n = self.shared_paths.count();
         (0..n).any(|i| self.shared_paths.snapshot(i).state == 2)
@@ -1202,6 +1278,8 @@ impl MuxCore {
                 continue;
             };
             let mut to_retransmit = VecDeque::new();
+            let mut rto_exhausted = false;
+            let head_stalled;
             {
                 let mut st = entry_rc.borrow_mut();
                 if st.state == StreamState::Opening {
@@ -1298,6 +1376,15 @@ impl MuxCore {
                 let st = &mut *st;
                 let cumulative = st.peer_cum_offset;
                 let right = cumulative + u64::from(st.peer_rwnd);
+                let any_sacked = top3.iter().flatten().any(Option::is_some);
+                head_stalled = !any_sacked
+                    && st
+                        .unacked
+                        .values()
+                        .find(|c| !c.sacked && c.offset < right)
+                        .is_some_and(|c| c.retransmits >= 1);
+                let mut active_probes = 0usize;
+                let mut pure_rto_probes = 0usize;
                 for chunk in st.unacked.values_mut() {
                     if chunk.sacked {
                         continue;
@@ -1308,7 +1395,7 @@ impl MuxCore {
                         // indefinitely on another stream's blocked socket.
                         if chunk.inflight.is_some()
                             && now.saturating_duration_since(chunk.sent_at)
-                                >= self.next_rto_for_path(chunk.path_id)
+                                >= self.chunk_rto(chunk.path_id, chunk.retransmits)
                         {
                             if let Some((pid, bytes)) = chunk.inflight.take() {
                                 self.ccs[usize::from(pid)].release_inflight(bytes);
@@ -1319,7 +1406,14 @@ impl MuxCore {
                     // A previously blocked chunk or the remaining part of a
                     // repair split across MTUs has no new flight to time out.
                     if chunk.inflight.is_none() {
-                        to_retransmit.push_back((chunk.offset, chunk.avoid_path, false));
+                        if head_stalled {
+                            if active_probes + pure_rto_probes < RTO_PROBE_LIMIT {
+                                pure_rto_probes += 1;
+                                to_retransmit.push_back((chunk.offset, chunk.avoid_path, false));
+                            }
+                        } else {
+                            to_retransmit.push_back((chunk.offset, chunk.avoid_path, false));
+                        }
                         continue;
                     }
                     let pid = usize::from(chunk.path_id);
@@ -1334,9 +1428,13 @@ impl MuxCore {
                     } else {
                         (false, false)
                     };
-                    let rto = self.next_rto_for_path(chunk.path_id);
+                    let rto = self.chunk_rto(chunk.path_id, chunk.retransmits);
                     let age = now.saturating_duration_since(chunk.sent_at);
                     let timed_out = age >= rto;
+                    if timed_out && !path_cut && chunk.retransmits >= MAX_CHUNK_RETRANSMITS {
+                        rto_exhausted = true;
+                        break;
+                    }
                     // Give in-flight records on healthy sibling sockets time to
                     // be ACKed. A successful retry updates sent_at past the cut.
                     let pool_loss = snap.is_stream
@@ -1362,6 +1460,20 @@ impl MuxCore {
                                 && self.shared_paths.snapshot(i).state == 2
                         });
                     if path_cut || loss_detected || prefix_gap {
+                        let pure_timeout =
+                            timed_out && !path_cut && !sack_thresh && !time_thresh && !pool_loss && !prefix_gap;
+                        if head_stalled && pure_timeout {
+                            if active_probes + pure_rto_probes >= RTO_PROBE_LIMIT {
+                                // Free stranded inflight so other streams on
+                                // this path are not blocked while we probe only
+                                // the head of this stalled stream.
+                                if let Some((lpid, bytes)) = chunk.inflight.take() {
+                                    self.ccs[usize::from(lpid)].on_loss(bytes, now);
+                                }
+                                continue;
+                            }
+                            pure_rto_probes += 1;
+                        }
                         let needs_healthy_alternate =
                             prefix_gap || (snap.state == 1 && !loss_detected);
                         to_retransmit.push_back((
@@ -1369,8 +1481,14 @@ impl MuxCore {
                             path_cut || timed_out || prefix_gap,
                             needs_healthy_alternate,
                         ));
+                    } else if head_stalled {
+                        active_probes += 1;
                     }
                 }
+            }
+            if rto_exhausted {
+                entry_reset(self, &entry_rc, id);
+                continue;
             }
 
             let mut sent = 0;
@@ -1434,6 +1552,7 @@ impl MuxCore {
                             self.counters.path_migrations += 1;
                         }
                         let mut old_seq_opt = None;
+                        let mut parent_retransmits = 0u8;
                         {
                             let mut st = entry_rc.borrow_mut();
                             // A repair may deliberately avoid the best path for fresh data.
@@ -1450,6 +1569,7 @@ impl MuxCore {
                                 c.path_id = new_path;
                                 c.sent_at = now;
                                 c.retransmits = c.retransmits.saturating_add(1);
+                                parent_retransmits = c.retransmits;
                                 c.avoid_path = false;
                                 c.inflight = Some((new_path, n));
                             }
@@ -1481,7 +1601,7 @@ impl MuxCore {
                                     data: rem,
                                     is_fin,
                                     sent_at: now,
-                                    retransmits: 0,
+                                    retransmits: parent_retransmits,
                                     sacked: false,
                                     avoid_path: avoid_old,
                                     inflight: None,
@@ -1489,7 +1609,7 @@ impl MuxCore {
                             );
                             // Send the missing suffix before later offsets to
                             // avoid creating a hole per packet on the standby.
-                            if split_off < right {
+                            if split_off < right && !head_stalled {
                                 to_retransmit.push_front((split_off, avoid_old, false));
                             }
                         }
@@ -1937,17 +2057,19 @@ impl MuxCore {
     // The local TCP connection may already have closed cleanly when the
     // final ACK was lost. Confirm only a previously delivered EOF with
     // exactly this ID and offset. A reset or a new session invalidates it.
-    fn ack_closed_fin(&mut self, id: u32, offset: u64, now: Instant) {
+    fn ack_closed_fin(&mut self, id: u32, offset: u64, now: Instant) -> bool {
         let Some(record) = self.closed_stream(id, now) else {
-            return;
+            return false;
         };
         if record.reset || record.received_fin != Some(offset) {
-            return;
+            return false;
         }
         let mut frame = [0; crate::stream_wire::MP_ACK_BASE_LEN];
         if let Some(n) = encode_ack(&mut frame, id, offset.saturating_add(1), 0, 0, 0, 0, &[]) {
             self.queue_ctrl(self.best_control_path(), frame[..n].to_vec());
+            return true;
         }
+        false
     }
 
     fn handle_inbound(&mut self, core_rc: &Rc<RefCell<MuxCore>>, raw: &[u8], now: Instant) {
@@ -2058,6 +2180,8 @@ impl MuxCore {
                         st.tx_space_notify.notify_one();
                         self.tx_wake.notify_one();
                     }
+                } else if self.acl.role == Role::Client {
+                    self.maybe_send_unknown_reset(stream_id, 3, now);
                 }
             }
             StreamFrame::Data {
@@ -2069,13 +2193,16 @@ impl MuxCore {
                 payload,
             } => {
                 let Some(entry_rc) = self.streams.get(&stream_id).cloned() else {
-                    if fin {
-                        self.ack_closed_fin(
+                    if fin
+                        && self.ack_closed_fin(
                             stream_id,
                             offset.saturating_add(payload.len() as u64),
                             now,
-                        );
+                        )
+                    {
+                        return;
                     }
+                    self.maybe_send_unknown_reset(stream_id, 3, now);
                     return;
                 };
                 let mut st = entry_rc.borrow_mut();
@@ -2460,6 +2587,17 @@ impl MuxCore {
                             .filter(|&offset| st.rx_fin_delivered && offset == st.rx_next_offset),
                     });
                 }
+                if st.state == StreamState::Reset {
+                    if self.unknown_resets.is_empty() {
+                        self.unknown_resets.resize(UNKNOWN_RESET_SLOTS, None);
+                    }
+                    self.unknown_resets[id as usize % UNKNOWN_RESET_SLOTS] =
+                        Some(UnknownResetRecord {
+                            id,
+                            at: now,
+                            attempts: 0,
+                        });
+                }
                 self.sample_stream_tcp_info(&mut st);
                 for c in st.unacked.values_mut() {
                     if let Some((pid, bytes)) = c.inflight.take() {
@@ -2562,12 +2700,12 @@ impl MuxCore {
             }
             if let Some(probe) = &st.window_probe {
                 min_wait = min_wait.min(probe.next.saturating_duration_since(now));
-            } else if let Some(first) = st.unacked.values().next() {
+            } else if let Some(first) = st.unacked.values().find(|c| !c.sacked) {
                 let right = st.peer_cum_offset + u64::from(st.peer_rwnd);
                 if first.inflight.is_none() && first.offset < right {
                     min_wait = min_wait.min(Duration::from_millis(1));
                 } else {
-                    let rto = self.next_rto_for_path(first.path_id);
+                    let rto = self.chunk_rto(first.path_id, first.retransmits);
                     let deadline = first.sent_at + rto;
                     min_wait = min_wait.min(deadline.saturating_duration_since(now));
                 }
@@ -2716,6 +2854,7 @@ async fn run_local(
         next_session_reset_at: init_now,
         streams: HashMap::new(),
         closed: Vec::new(),
+        unknown_resets: Vec::new(),
         tx_queue: VecDeque::new(),
         ctrl_out: VecDeque::new(),
         tx_wake: tx_wake.clone(),
@@ -3366,6 +3505,7 @@ mod tests {
             next_session_reset_at: now,
             streams: HashMap::new(),
             closed: Vec::new(),
+            unknown_resets: Vec::new(),
             tx_queue: VecDeque::new(),
             ctrl_out: VecDeque::new(),
             tx_wake: Rc::new(Notify::new()),
@@ -3584,7 +3724,15 @@ mod tests {
                     })
                 ));
                 c.handle_inbound(&core, &frame[..n], now + HALF_CLOSE_TIMEOUT);
-                assert!(c.ctrl_out.is_empty());
+                if encoded {
+                    let (_, rst) = c.ctrl_out.pop_front().unwrap();
+                    assert!(matches!(
+                        decode(&rst),
+                        Some(StreamFrame::Reset { stream_id: 7, .. })
+                    ));
+                } else {
+                    assert!(c.ctrl_out.is_empty());
+                }
             }
             c.reset_all_streams();
             let n = encode_fin(&mut frame, 7, 9).unwrap();
@@ -5201,5 +5349,186 @@ mod tests {
             Some(StreamFrame::Data { offset: 1000, .. })
         ));
         assert_eq!(core.borrow().counters.retransmits, 1);
+    }
+
+    #[test]
+    fn data_for_unknown_or_reset_stream_emits_rate_limited_reset_rotating_paths() {
+        let (core, _ring) = make_test_core(Role::Client);
+        let now = Instant::now();
+        {
+            let mut c = core.borrow_mut();
+            let base = c.shared_paths.snapshot(0);
+            c.shared_paths = Arc::new(SharedPathTable::new(2));
+            c.shared_paths.update(0, base);
+            c.shared_paths.update(1, base);
+            let mut frame = [0u8; 64];
+            let n = encode_data(&mut frame, 99, 0, 1, 0, false, b"zombie").unwrap();
+
+            // First unknown DATA emits a Reset on primary path 0.
+            c.handle_inbound(&core, &frame[..n], now);
+            assert_eq!(c.ctrl_out.len(), 1);
+            let (p0, rst0) = c.ctrl_out.pop_front().unwrap();
+            assert_eq!(p0, 0);
+            assert!(matches!(
+                decode(&rst0),
+                Some(StreamFrame::Reset { stream_id: 99, .. })
+            ));
+
+            // Burst within cooldown is suppressed so ctrl_out cannot flood.
+            for ms in [1, 20, 99] {
+                c.handle_inbound(&core, &frame[..n], now + Duration::from_millis(ms));
+            }
+            assert!(c.ctrl_out.is_empty());
+
+            // After cooldown, a follow-up Reset rotates onto alternate healthy path 1.
+            c.handle_inbound(&core, &frame[..n], now + UNKNOWN_RESET_COOLDOWN);
+            assert_eq!(c.ctrl_out.len(), 1);
+            let (p1, rst1) = c.ctrl_out.pop_front().unwrap();
+            assert_eq!(p1, 1);
+            assert!(matches!(
+                decode(&rst1),
+                Some(StreamFrame::Reset { stream_id: 99, .. })
+            ));
+
+            // Orphan OpenOk on client also emits a Reset to tear down server origin.
+            let n_ok = encode_open_ok(&mut frame, 100, 4096).unwrap();
+            c.handle_inbound(&core, &frame[..n_ok], now);
+            assert_eq!(c.ctrl_out.len(), 1);
+            let (_, rst_ok) = c.ctrl_out.pop_front().unwrap();
+            assert!(matches!(
+                decode(&rst_ok),
+                Some(StreamFrame::Reset { stream_id: 100, .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn unacked_zombie_stream_backs_off_probes_head_only_and_aborts() {
+        let (core, ring) = make_test_core(Role::Server);
+        let start = Instant::now();
+        {
+            let mut c = core.borrow_mut();
+            let base = PathSnapshot {
+                state: 2,
+                payload_mtu: 1400,
+                srtt_us: 30_000,
+                latency_cost_us: 30_000,
+                tx_depth: 0,
+                is_stream: false,
+            };
+            c.shared_paths = Arc::new(SharedPathTable::new(2));
+            c.shared_paths.update(0, base);
+            c.shared_paths.update(1, base);
+            let mut st = StreamEntry::new(
+                7,
+                None,
+                StreamState::Established,
+                None,
+                1 << 20,
+                1 << 20,
+                start,
+            );
+            // Queue 200 chunks (~280 KB) to simulate a full unacked window.
+            st.pending_tx.resize(200 * 1400, 0xAB);
+            c.pool.charge_tx(st.pending_tx.len());
+            c.streams.insert(7, Rc::new(RefCell::new(st)));
+            c.tx_queue.push_back(7);
+            c.drive_tx(start);
+        }
+        let mut frames = vec![];
+        while ring.pop_batch(&mut frames, 64) > 0 {
+            frames.clear();
+        }
+
+        // Advance time step by step with zero ACKs from the peer.
+        let mut now = start;
+        let mut retx_sent = 0usize;
+        for _ in 0..2000 {
+            let wait = core.borrow().next_wakeup(now).max(Duration::from_millis(25));
+            now += wait;
+            {
+                let mut c = core.borrow_mut();
+                c.drive_retransmissions(now);
+                c.flush_ctrl();
+                c.sweep_completed(now);
+            }
+            while ring.pop_batch(&mut frames, 64) > 0 {
+                for f in frames.drain(..) {
+                    if matches!(decode(&f.data), Some(StreamFrame::Data { .. })) {
+                        retx_sent += 1;
+                    }
+                }
+            }
+            if !core.borrow().streams.contains_key(&7) {
+                break;
+            }
+        }
+        let c = core.borrow();
+        assert!(
+            !c.streams.contains_key(&7),
+            "silent unacked stream must abort after MAX_CHUNK_RETRANSMITS (elapsed={:?})",
+            now.saturating_duration_since(start)
+        );
+        assert!(
+            now.saturating_duration_since(start) >= Duration::from_secs(20)
+                && now.saturating_duration_since(start) <= Duration::from_secs(45),
+            "unexpected abort duration: {:?}",
+            now.saturating_duration_since(start)
+        );
+        // Must NOT retransmit the entire 200-chunk window on every RTO.
+        // First RTO sends up to 64 chunks, subsequent backed-off rounds probe <= 2 chunks each.
+        assert!(
+            retx_sent <= 100,
+            "zombie stream retransmitted {retx_sent} chunks instead of backing off and probing head"
+        );
+        assert_eq!(c.pool.used(), 0);
+        assert_eq!(c.ccs[0].inflight_bytes(), 0);
+        assert_eq!(c.ccs[1].inflight_bytes(), 0);
+    }
+
+    #[test]
+    fn mtu_split_during_retransmit_inherits_parent_retransmit_count() {
+        let (core, _ring) = make_test_core(Role::Server);
+        let now = Instant::now();
+        let mut c = core.borrow_mut();
+        let wide = PathSnapshot {
+            state: 2,
+            payload_mtu: 1400,
+            srtt_us: 30_000,
+            latency_cost_us: 30_000,
+            tx_depth: 0,
+            is_stream: false,
+        };
+        let narrow = PathSnapshot {
+            payload_mtu: 1000,
+            ..wide
+        };
+        c.shared_paths = Arc::new(SharedPathTable::new(2));
+        c.shared_paths.update(0, wide);
+        let entry = Rc::new(RefCell::new(StreamEntry::new(
+            7,
+            None,
+            StreamState::Established,
+            None,
+            4096,
+            4096,
+            now,
+        )));
+        entry.borrow_mut().pending_tx.resize(1400, 0x42);
+        c.pool.charge_tx(1400);
+        c.streams.insert(7, entry.clone());
+        c.tx_queue.push_back(7);
+        c.drive_tx(now);
+
+        c.shared_paths.update(0, PathSnapshot { state: 0, ..wide });
+        c.shared_paths.update(1, narrow);
+        c.drive_retransmissions(now);
+        let st = entry.borrow();
+        assert_eq!(st.unacked[&0].retransmits, 1);
+        assert!(
+            st.unacked[&1000].retransmits >= 1,
+            "MTU-split suffix must inherit parent retransmit count, got {}",
+            st.unacked[&1000].retransmits
+        );
     }
 }
